@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090d12">
+  <title>XENOS — artificial life laboratory</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/src/ui/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand-row">
+        <div class="brand-mark"><span></span><span></span><span></span><span></span></div>
+        <div><div class="brand-name">XENOS</div><div class="brand-subtitle">ARTIFICIAL LIFE LAB</div></div>
+      </div>
+
+      <div class="side-section">
+        <div class="section-label">ВСЕЛЕННАЯ</div>
+        <label class="field-label" for="profile">Тип среды</label>
+        <select id="profile" class="control select-control">
+          <option value="BLOOM">Bloom / равномерная</option>
+          <option value="OASIS">Oasis / оазисы</option>
+          <option value="TIDAL">Tidal / приливы</option>
+          <option value="RELAY">Relay / сигнальная</option>
+        </select>
+        <p id="profileDescription" class="field-hint">Мягкая диффузия · равномерное питание</p>
+
+        <label class="field-label seed-label" for="gridSize">Размер поля</label>
+        <select id="gridSize" class="control select-control">
+          <option value="80x56">Компактный · 80 × 56</option>
+          <option value="112x80" selected>Стандартный · 112 × 80</option>
+          <option value="128x96">Плотный · 128 × 96</option>
+        </select>
+
+        <label class="field-label seed-label" for="seed">Seed мира</label>
+        <div class="seed-row">
+          <input id="seed" class="control seed-input" value="424242" spellcheck="false" autocomplete="off">
+          <button id="randomSeed" class="icon-button" title="Случайный seed" aria-label="Случайный seed">⤨</button>
+        </div>
+        <button id="generate" class="primary-button">Сгенерировать мир <span>↗</span></button>
+      </div>
+
+      <div class="side-section">
+        <div class="section-label">ЭКСПЕРИМЕНТ</div>
+        <div class="mode-switch" role="group" aria-label="Режим эволюции">
+          <button class="mode-option active" data-mode="natural">Свободный</button>
+          <button class="mode-option" data-mode="directed">Целевой</button>
+        </div>
+        <p id="modeDescription" class="field-hint">Нет внешней цели. Ресурсы распределены по законам мира.</p>
+      </div>
+
+      <div class="side-section world-genome-section">
+        <div class="section-label">ГЕНОМ МИРА <span class="live-dot"></span></div>
+        <div class="genome-row"><span>Топология</span><strong id="topologyValue">Тор</strong></div>
+        <div class="genome-row"><span>Окрестность</span><strong id="neighborhoodValue">Мур</strong></div>
+        <div class="genome-row"><span>Диффузия</span><strong id="diffusionValue">0.15</strong></div>
+        <div class="genome-row"><span>Регенерация</span><strong id="regenValue">0.0040</strong></div>
+        <div class="genome-row"><span>Давление плотности</span><strong id="crowdingValue">0.035</strong></div>
+        <div class="genome-row"><span>Чувствительность сигнала</span><strong id="signalSensitivityValue">24.0</strong></div>
+        <div class="genome-row"><span>Мутации</span><strong id="mutationValue">1.8%</strong></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="system-status"><span class="status-pulse"></span> SIMULATION CORE ONLINE</div>
+        <div class="version-label">XENOS 0.1 · DETERMINISTIC SUBSTRATE</div>
+      </div>
+    </aside>
+
+    <main class="main-panel">
+      <header class="topbar">
+        <div class="breadcrumb"><span>ЛАБОРАТОРИЯ</span><i>/</i><strong>МИКРОКОСМОС</strong></div>
+        <div class="topbar-right"><span class="seed-chip">SEED <strong id="seedBadge">424242</strong></span><span class="core-chip"><span></span> 2D CELLULAR CORE</span></div>
+      </header>
+
+      <section class="main-content">
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow">EXPERIMENT 001 <span>— PRIMORDIAL SUBSTRATE</span></div>
+            <h1 id="worldTitle">Bloom <span>World</span></h1>
+            <p id="worldSubtitle">Наблюдение за появлением устойчивых клеточных структур.</p>
+          </div>
+          <div class="tick-display"><span>ВРЕМЯ СИМУЛЯЦИИ</span><strong id="tickValue">000000</strong><small>ticks</small></div>
+        </div>
+
+        <div class="metrics-grid">
+          <div class="metric-card"><div class="metric-label">ПОПУЛЯЦИЯ <span class="metric-icon">◉</span></div><div class="metric-value" id="populationValue">—</div><div class="metric-foot" id="populationFoot">клеток в системе</div></div>
+          <div class="metric-card"><div class="metric-label">ЛИНИИ <span class="metric-icon">⌘</span></div><div class="metric-value" id="lineageValue">—</div><div class="metric-foot" id="generationFoot">наследуемые геномы</div></div>
+          <div class="metric-card"><div class="metric-label">СР. ЭНЕРГИЯ <span class="metric-icon">ϟ</span></div><div class="metric-value" id="energyValue">—</div><div class="metric-foot">на одну клетку</div></div>
+          <div class="metric-card"><div class="metric-label">РОЖДЕНИЯ <span class="metric-icon">↗</span></div><div class="metric-value" id="birthValue">—</div><div class="metric-foot" id="deathFoot">0 смертей</div></div>
+        </div>
+
+        <section class="simulation-card">
+          <div class="simulation-header">
+            <div><div class="card-title">ПОЛЕ СИМУЛЯЦИИ</div><div class="card-subtitle"><span id="gridDimensions">112 × 80 CELLS</span> · SYNCHRONOUS UPDATES</div></div>
+            <div class="view-toolbar" role="group" aria-label="Режим отображения">
+              <button class="view-option active" data-view="life">Жизнь</button>
+              <button class="view-option" data-view="nutrient">Питание</button>
+              <button class="view-option" data-view="signal">Сигнал</button>
+              <button class="view-option" data-view="chemistry">Химия</button>
+              <button class="view-option" data-view="energy">Энергия</button>
+            </div>
+          </div>
+          <div class="canvas-stage" id="canvasStage">
+            <canvas id="worldCanvas" width="112" height="80" aria-label="Клеточная симуляция"></canvas>
+            <div class="canvas-overlay" id="canvasOverlay"><span>НЕТ АКТИВНЫХ КЛЕТОК</span></div>
+            <div class="canvas-corner top-left">XENOS / GRID VIEW</div>
+            <div class="canvas-corner bottom-right" id="gridLabel">112 × 80</div>
+          </div>
+          <div class="simulation-controls">
+            <div class="playback-controls">
+              <button id="playPause" class="play-button"><span id="playIcon">Ⅱ</span><span id="playLabel">Пауза</span></button>
+              <button id="stepOnce" class="control-button" title="Один шаг">Шаг <span>→</span></button>
+              <button id="resetWorld" class="control-button" title="Перезапустить мир">↺</button>
+              <button id="importRecipe" class="control-button export-button" title="Воспроизвести эксперимент из JSON">Реплей ↥</button>
+              <button id="exportRecipe" class="control-button export-button" title="Экспортировать воспроизводимый эксперимент">Экспорт ↓</button>
+              <input id="recipeFile" type="file" accept=".json,application/json" hidden>
+            </div>
+            <div class="speed-control"><label for="speed">СКОРОСТЬ</label><input id="speed" type="range" min="1" max="12" value="2"><strong id="speedValue">2×</strong></div>
+            <div class="run-state"><span class="status-pulse"></span><span id="runState">RUNNING</span></div>
+          </div>
+        </section>
+
+        <div class="bottom-grid">
+          <section class="panel-card evolution-card">
+            <div class="panel-heading"><div><div class="card-title">ЭВОЛЮЦИОННАЯ ДИНАМИКА</div><div class="card-subtitle">ИЗМЕНЕНИЕ ЧИСЛЕННОСТИ ПОПУЛЯЦИИ</div></div><span class="chart-period">LIVE</span></div>
+            <canvas id="populationChart" width="600" height="104"></canvas>
+            <div class="chart-legend"><span><i></i> популяция</span><small id="chartRange">последние 120 измерений</small></div>
+          </section>
+          <section class="panel-card field-card">
+            <div class="panel-heading"><div><div class="card-title">СОСТОЯНИЕ СРЕДЫ</div><div class="card-subtitle">СРЕДНИЕ ЗНАЧЕНИЯ ПОЛЕЙ</div></div></div>
+            <div class="field-meter"><div><span>Питательные вещества</span><strong id="nutrientValue">—</strong></div><div class="meter-track"><i id="nutrientBar"></i></div></div>
+            <div class="field-meter"><div><span>Сигнальная активность</span><strong id="signalValue">—</strong></div><div class="meter-track"><i id="signalBar"></i></div></div>
+            <div class="field-note" id="fieldNote">Поля обновляются синхронно на каждом такте.</div>
+          </section>
+        </div>
+        <footer class="main-footer"><span>ДЕТЕРМИНИРОВАННЫЙ ПРОГОН</span><span>ОДИН SEED = ОДНА ВОСПРОИЗВОДИМАЯ ИСТОРИЯ</span></footer>
+      </section>
+    </main>
+
+    <aside class="inspector-panel">
+      <div class="inspector-header"><div><div class="section-label">ИНСПЕКТОР</div><h2>Исследование</h2></div><span class="inspector-icon">⌕</span></div>
+      <section class="inspect-section">
+        <div class="inspect-heading">ВЫБРАННАЯ КЛЕТКА <span id="cellPosition">—</span></div>
+        <div class="empty-inspector" id="cellInspector"><div class="inspect-cross">＋</div><strong>Выбери клетку</strong><p>Нажми на любую точку поля, чтобы изучить её состояние и геном.</p></div>
+      </section>
+      <section class="inspect-section world-summary">
+        <div class="inspect-heading">ЭВОЛЮЦИОННАЯ СВОДКА</div>
+        <div class="summary-line"><span>Макс. поколение</span><strong id="maxGeneration">—</strong></div>
+        <div class="summary-line"><span>Общая рождаемость</span><strong id="totalBirths">—</strong></div>
+        <div class="summary-line"><span>Общая смертность</span><strong id="totalDeaths">—</strong></div>
+        <div class="summary-line"><span>Плотность</span><strong id="densityValue">—</strong></div>
+      </section>
+      <section class="inspect-section model-section">
+        <div class="inspect-heading">МЕХАНИКА МОДЕЛИ</div>
+        <div class="model-step"><span>01</span><div><strong>Локальное наблюдение</strong><p>Клетка считывает энергию, химию и соседей.</p></div></div>
+        <div class="model-step"><span>02</span><div><strong>Нейронный переход</strong><p>Небольшая сеть меняет внутреннее состояние.</p></div></div>
+        <div class="model-step"><span>03</span><div><strong>Наследование</strong><p>Дочерняя клетка получает мутировавший геном.</p></div></div>
+      </section>
+      <div class="inspector-footer"><span class="live-dot"></span> CORE DETERMINISM: ENABLED</div>
+    </aside>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

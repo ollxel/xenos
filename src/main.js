@@ -1,6 +1,5 @@
-import { XenosWorld, WORLD_PROFILES, DEFAULT_WIDTH, DEFAULT_HEIGHT } from './core/world.js';
+import { XenosWorld, WORLD_PROFILES, DEFAULT_WIDTH, DEFAULT_HEIGHT, MAX_WIDTH, MAX_HEIGHT } from './core/world.js';
 import { normalizeSeed } from './core/rng.js';
-import { MAX_GENOMES } from './core/genetics.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('worldCanvas');
@@ -8,12 +7,13 @@ const ctx = canvas.getContext('2d', { alpha: false });
 const chart = $('populationChart');
 const chartCtx = chart.getContext('2d');
 const numberFormat = new Intl.NumberFormat('ru-RU');
-const paletteR = new Uint8Array(MAX_GENOMES);
-const paletteG = new Uint8Array(MAX_GENOMES);
-const paletteB = new Uint8Array(MAX_GENOMES);
-const paletteUid = new Uint32Array(MAX_GENOMES);
+const paletteSize = MAX_WIDTH * MAX_HEIGHT + 1;
+const paletteR = new Uint8Array(paletteSize);
+const paletteG = new Uint8Array(paletteSize);
+const paletteB = new Uint8Array(paletteSize);
+const paletteUid = new Uint32Array(paletteSize);
+const CELL_SCALE = 6;
 let world;
-let imageData;
 let running = true;
 let selectedCell = null;
 let history = [];
@@ -38,15 +38,17 @@ function hslToRgb(h, s, l) {
   return [(r+m)*255, (g+m)*255, (b+m)*255];
 }
 function updatePalette() {
-  for (let id = 0; id < MAX_GENOMES; id += 1) {
-    const uid = world.bank.uid[id];
-    if (!uid || paletteUid[id] === uid) continue;
-    const hue = (uid * 137.507764) % 360;
-    const rgb = hslToRgb(hue, 0.59, 0.57);
+  const organisms = world.organismId;
+  for (let i = 0; i < world.size; i += 1) {
+    const id = organisms[i];
+    if (id <= 0 || paletteUid[id] === id) continue;
+    const hue = (id * 137.507764) % 360;
+    const rgb = hslToRgb(hue, 0.52, 0.55);
     paletteR[id] = rgb[0]; paletteG[id] = rgb[1]; paletteB[id] = rgb[2];
-    paletteUid[id] = uid;
+    paletteUid[id] = id;
   }
 }
+
 function updateWorldHeader() {
   const info = world.getWorldInfo();
   $('profile').value = world.profileKey;
@@ -74,8 +76,8 @@ function updateWorldHeader() {
   $('mutationValue').textContent = `${(info.mutationRate * 100).toFixed(1)}%`;
   $('profileDescription').textContent = WORLD_PROFILES[world.profileKey].subtitle;
   $('modeDescription').textContent = world.mode === 'directed'
-    ? 'Ресурсный бассейн смещён к отмеченной области. Отбор косвенно благоприятствует её колонизации.'
-    : 'Нет внешней цели. Ресурсы распределены по законам выбранного мира.';
+    ? 'A nutrient basin creates indirect selection pressure toward the marked region.'
+    : 'No external objective. Resources follow the selected world law.';
   document.querySelectorAll('.mode-option').forEach((button) => {
     button.classList.toggle('active', button.dataset.mode === world.mode);
   });
@@ -83,72 +85,143 @@ function updateWorldHeader() {
 }
 
 function renderWorld() {
-  $('gridLabel').textContent = `${world.width} × ${world.height} · ${({ life: 'CELLS', nutrient: 'NUTRIENT', signal: 'SIGNAL', chemistry: 'CHEMISTRY', energy: 'ENERGY' })[viewMode]}`;
-  if (!imageData || imageData.width !== world.width || imageData.height !== world.height) {
-    canvas.width = world.width;
-    canvas.height = world.height;
-    imageData = ctx.createImageData(world.width, world.height);
+  const viewLabel = ({ life: 'CELLS', nutrient: 'NUTRIENT', signal: 'SIGNAL', chemistry: 'CHEMISTRY', energy: 'ENERGY' })[viewMode];
+  $('gridLabel').textContent = `${world.width} × ${world.height} · ${viewLabel}`;
+  if (canvas.width !== world.width * CELL_SCALE || canvas.height !== world.height * CELL_SCALE) {
+    canvas.width = world.width * CELL_SCALE;
+    canvas.height = world.height * CELL_SCALE;
   }
+  ctx.setTransform(CELL_SCALE, 0, 0, CELL_SCALE, 0, 0);
+  ctx.clearRect(0, 0, world.width, world.height);
+  ctx.fillStyle = '#0c1415';
+  ctx.fillRect(0, 0, world.width, world.height);
   updatePalette();
-  const pixels = imageData.data;
+
   const types = world.genotype;
-  for (let i = 0; i < world.size; i += 1) {
-    const p = i * 4;
-    const id = types[i];
-    const nutrient = clamp(world.nutrient[i] / 1.15, 0, 1);
-    const signal = clamp(world.signal[i] / 0.8, 0, 1);
-    const energy = id >= 0 ? clamp(world.energy[i] / 9, 0, 1) : 0;
-    const a = id >= 0 ? world.chemA[i] : 0;
-    const b = id >= 0 ? world.chemB[i] : 0;
-    if (viewMode === 'nutrient') {
-      pixels[p] = 4 + nutrient * 26;
-      pixels[p + 1] = 12 + nutrient * 132;
-      pixels[p + 2] = 24 + nutrient * 198;
-      if (id >= 0) { pixels[p] += 18; pixels[p + 1] += 35; pixels[p + 2] += 22; }
-    } else if (viewMode === 'signal') {
-      pixels[p] = 5 + signal * 45;
-      pixels[p + 1] = 12 + signal * 105;
-      pixels[p + 2] = 22 + signal * 205;
-      if (id >= 0) { pixels[p] += 24; pixels[p + 1] += 42; pixels[p + 2] += 30; }
-    } else if (viewMode === 'chemistry') {
-      pixels[p] = 7 + a * 205;
-      pixels[p + 1] = 12 + Math.min(a, b) * 88;
-      pixels[p + 2] = 18 + b * 220;
-      if (id < 0) { pixels[p] *= 0.24; pixels[p + 1] *= 0.3; pixels[p + 2] *= 0.34; }
-    } else if (viewMode === 'energy') {
-      if (id < 0) {
-        pixels[p] = 5 + nutrient * 10; pixels[p + 1] = 12 + nutrient * 27; pixels[p + 2] = 20 + nutrient * 36;
+  const organisms = world.organismId;
+  const neighbors = world.neighbors;
+  const neighborCount = world.neighborCount;
+  const lifeView = viewMode === 'life';
+
+  if (viewMode === 'nutrient' || viewMode === 'signal' || viewMode === 'chemistry' || viewMode === 'energy') {
+    for (let i = 0; i < world.size; i += 1) {
+      const x = i % world.width;
+      const y = Math.floor(i / world.width);
+      const id = types[i];
+      const nutrient = clamp(world.nutrient[i] / 1.15, 0, 1);
+      const signal = clamp(world.signal[i] / 0.55, 0, 1);
+      const energy = id >= 0 ? clamp(world.energy[i] / 10, 0, 1) : 0;
+      const a = id >= 0 ? world.chemA[i] : 0;
+      const b = id >= 0 ? world.chemB[i] : 0;
+      if (viewMode === 'nutrient') {
+        ctx.fillStyle = `rgb(${Math.round(9 + nutrient * 25)} ${Math.round(18 + nutrient * 112)} ${Math.round(22 + nutrient * 150)})`;
+        ctx.fillRect(x, y, 1, 1);
+      } else if (viewMode === 'signal') {
+        ctx.fillStyle = `rgb(${Math.round(8 + signal * 40)} ${Math.round(18 + signal * 75)} ${Math.round(28 + signal * 175)})`;
+        ctx.fillRect(x, y, 1, 1);
+      } else if (viewMode === 'chemistry') {
+        ctx.fillStyle = `rgb(${Math.round(8 + a * 160)} ${Math.round(18 + Math.min(a, b) * 70)} ${Math.round(28 + b * 170)})`;
+        ctx.fillRect(x, y, 1, 1);
+      } else if (id < 0) {
+        ctx.fillStyle = `rgb(${Math.round(8 + nutrient * 12)} ${Math.round(17 + nutrient * 24)} ${Math.round(24 + nutrient * 32)})`;
+        ctx.fillRect(x, y, 1, 1);
       } else {
-        pixels[p] = 20 + energy * 70; pixels[p + 1] = 35 + energy * 190; pixels[p + 2] = 42 + energy * 95;
+        ctx.fillStyle = `rgb(${Math.round(24 + energy * 62)} ${Math.round(38 + energy * 155)} ${Math.round(42 + energy * 86)})`;
+        ctx.beginPath(); ctx.arc(x + 0.5, y + 0.5, 0.39, 0, Math.PI * 2); ctx.fill();
       }
-    } else if (id < 0) {
-      pixels[p] = 5 + nutrient * 9 + signal * 2;
-      pixels[p + 1] = 13 + nutrient * 28 + signal * 6;
-      pixels[p + 2] = 19 + nutrient * 39 + signal * 25;
-    } else {
-      pixels[p] = clamp(paletteR[id] * (0.72 + a * 0.32) * (0.76 + energy * 0.3), 0, 255);
-      pixels[p + 1] = clamp(paletteG[id] * (0.76 + (1 - b) * 0.3) * (0.76 + energy * 0.3), 0, 255);
-      pixels[p + 2] = clamp(paletteB[id] * (0.78 + b * 0.45) * (0.76 + energy * 0.3), 0, 255);
     }
-    pixels[p + 3] = 255;
-  }
-  ctx.putImageData(imageData, 0, 0);
-  if (world.mode === 'directed') {
-    const t = world.target;
+  } else {
+    // Draw soft tissue links first so adjacent cells read as a single body without losing their circular membranes.
     ctx.save();
-    ctx.strokeStyle = 'rgba(128, 226, 198, .78)';
-    ctx.lineWidth = 0.65;
-    ctx.setLineDash([1.4, 1.1]);
+    ctx.lineWidth = 0.42;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < world.size; i += 1) {
+      const id = types[i];
+      if (id < 0) continue;
+      const organism = organisms[i];
+      const x = i % world.width;
+      const y = Math.floor(i / world.width);
+      const start = i * 8;
+      ctx.strokeStyle = `rgba(${paletteR[organism]}, ${paletteG[organism]}, ${paletteB[organism]}, .42)`;
+      for (let k = 0; k < neighborCount[i]; k += 1) {
+        const neighbor = neighbors[start + k];
+        if (neighbor <= i || organisms[neighbor] !== organism || types[neighbor] < 0) continue;
+        const nx = neighbor % world.width;
+        const ny = Math.floor(neighbor / world.width);
+        if (Math.abs(nx - x) > 1 || Math.abs(ny - y) > 1) continue;
+        ctx.beginPath();
+        ctx.moveTo(x + 0.5, y + 0.5);
+        ctx.lineTo(nx + 0.5, ny + 0.5);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
+    for (let i = 0; i < world.size; i += 1) {
+      const genomeId = types[i];
+      if (genomeId < 0) continue;
+      const organism = organisms[i];
+      const x = i % world.width;
+      const y = Math.floor(i / world.width);
+      const start = i * 8;
+      let sameNeighbors = 0;
+      for (let k = 0; k < neighborCount[i]; k += 1) {
+        const neighbor = neighbors[start + k];
+        if (types[neighbor] >= 0 && organisms[neighbor] === organism) sameNeighbors += 1;
+      }
+      const surface = sameNeighbors < Math.max(2, Math.ceil(neighborCount[i] * 0.68));
+      const divisionThreshold = world.bank.traits[genomeId * 7 + 1];
+      const budding = surface && world.energy[i] >= divisionThreshold * 0.82;
+      const lightness = budding ? 0.69 : surface ? 0.60 : 0.43;
+      const shade = lightness / 0.55;
+      const rgb = [paletteR[organism] * shade, paletteG[organism] * shade, paletteB[organism] * shade];
+      const radius = budding ? 0.405 : 0.425;
+      const cx = x + 0.5;
+      const cy = y + 0.5;
+
+      ctx.fillStyle = `rgb(${Math.round(rgb[0])} ${Math.round(rgb[1])} ${Math.round(rgb[2])})`;
+      ctx.strokeStyle = 'rgba(7, 17, 17, .92)';
+      ctx.lineWidth = 0.075;
+      ctx.beginPath();
+      ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // A restrained inner body mark makes each circle read as a cell, not a colored pixel.
+      const nucleus = 0.09 + world.chemA[i] * 0.055;
+      ctx.fillStyle = world.chemB[i] > 0.58 ? 'rgba(244, 209, 147, .92)' : 'rgba(16, 34, 31, .76)';
+      ctx.beginPath();
+      ctx.arc(cx + 0.015, cy + 0.005, nucleus, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.28)';
+      ctx.beginPath();
+      ctx.arc(cx - 0.13, cy - 0.14, 0.045, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (selectedCell && selectedCell.x === x && selectedCell.y === y) {
+        ctx.strokeStyle = '#f5efdc';
+        ctx.lineWidth = 0.075;
+        ctx.beginPath(); ctx.arc(cx, cy, 0.49, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+  }
+
+  if (world.mode === 'directed') {
+    const target = world.target;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(188, 219, 174, .82)';
+    ctx.lineWidth = 0.075;
+    ctx.setLineDash([0.45, 0.35]);
     ctx.beginPath();
-    ctx.ellipse(t.x, t.y, t.rx, t.ry, 0, 0, Math.PI * 2);
+    ctx.ellipse(target.x + 0.5, target.y + 0.5, target.rx, target.ry, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
   }
-  if (selectedCell) {
+  if (selectedCell && !lifeView) {
     ctx.save();
-    ctx.strokeStyle = '#f2e7c7';
-    ctx.lineWidth = 0.8;
-    ctx.strokeRect(selectedCell.x - 0.45, selectedCell.y - 0.45, 0.9, 0.9);
+    ctx.strokeStyle = '#f5efdc';
+    ctx.lineWidth = 0.075;
+    ctx.strokeRect(selectedCell.x + 0.06, selectedCell.y + 0.06, 0.88, 0.88);
     ctx.restore();
   }
   $('canvasOverlay').classList.toggle('visible', world.population === 0);
@@ -186,15 +259,20 @@ function updateStats() {
   $('tickValue').textContent = String(stats.tick).padStart(6, '0');
   $('populationValue').textContent = numberFormat.format(stats.population);
   $('populationFoot').textContent = `${(stats.density * 100).toFixed(1)}% заполнения сетки`;
-  $('lineageValue').textContent = String(stats.lineages);
-  $('generationFoot').textContent = `до ${stats.maxGeneration}-го поколения`;
+  $('lineageValue').textContent = String(stats.organisms);
+  $('generationFoot').textContent = `${stats.multicellular} многоклеточных · ${stats.lineages} геномов`;
   $('energyValue').textContent = stats.averageEnergy.toFixed(2);
-  $('birthValue').textContent = numberFormat.format(stats.births);
-  $('deathFoot').textContent = `${numberFormat.format(stats.deaths)} смертей`;
+  $('birthValue').textContent = numberFormat.format(stats.organismBirths);
+  $('deathFoot').textContent = `${numberFormat.format(stats.births)} делений клеток`;
   $('maxGeneration').textContent = String(stats.maxGeneration);
   $('totalBirths').textContent = numberFormat.format(stats.births);
   $('totalDeaths').textContent = numberFormat.format(stats.deaths);
   $('densityValue').textContent = `${(stats.density * 100).toFixed(1)}%`;
+  $('organismCountValue').textContent = numberFormat.format(stats.organisms);
+  $('multicellularValue').textContent = numberFormat.format(stats.multicellular);
+  $('largestOrganismValue').textContent = numberFormat.format(stats.largestOrganism);
+  $('organismBirthsValue').textContent = numberFormat.format(stats.organismBirths);
+  $('organismFissionsValue').textContent = numberFormat.format(stats.fissions);
 
   let nutrientSum = 0;
   let signalSum = 0;
@@ -209,8 +287,8 @@ function updateStats() {
   $('nutrientBar').style.width = `${clamp(nutrient / 1.1, 0, 1) * 100}%`;
   $('signalBar').style.width = `${clamp(signal / 0.65, 0, 1) * 100}%`;
   $('fieldNote').textContent = world.mode === 'directed'
-    ? `В целевом бассейне сейчас ${fmt(stats.targetPopulation)} клеток.`
-    : 'Поля обновляются синхронно на каждом такте.';
+    ? `В целевой области: ${fmt(stats.targetPopulation)} клеток.`
+    : `Появилось новых организмов: ${fmt(stats.organismBirths)}.`;
   $('canvasOverlay').classList.toggle('visible', stats.population === 0);
   history.push(stats.population);
   if (history.length > 120) history.shift();
@@ -224,32 +302,33 @@ function updateInspector() {
   $('cellPosition').textContent = `${info.x}, ${info.y}`;
   const root = $('cellInspector');
   if (!info.alive) {
-    root.innerHTML = `<div class="empty-inspector"><div class="inspect-cross">○</div><strong>Свободная клетка</strong><p>Питание: ${info.nutrient.toFixed(3)}<br>Сигнал: ${info.signal.toFixed(3)}</p></div>`;
+    root.innerHTML = `<div class="empty-inspector"><strong>Свободное пространство</strong><p>Питание ${info.nutrient.toFixed(3)} · сигнал ${info.signal.toFixed(3)}</p></div>`;
     return;
   }
   const genome = info.genome;
-  const hue = (genome.uid * 137.507764) % 360;
+  const hue = (info.organismId * 137.507764) % 360;
   const t = genome.traits;
+  const roleName = ({ membrane: 'Membrane', core: 'Core', bud: 'Budding cell' })[info.cellRole];
   root.innerHTML = `
-    <div class="cell-details">
-      <div class="cell-identity"><i class="cell-swatch" style="background:hsl(${hue} 59% 57%)"></i><div><strong>Линия #${genome.uid}</strong><small>Поколение ${genome.generation} · ${fmt(genome.population)} клеток</small></div></div>
-      <div class="cell-data-grid">
-        <div class="cell-data"><span>Энергия</span><strong>${info.energy.toFixed(2)}</strong></div>
-        <div class="cell-data"><span>Сигнал</span><strong>${info.signal.toFixed(3)}</strong></div>
-        <div class="cell-data"><span>Химия A</span><strong>${info.chemicalA.toFixed(3)}</strong></div>
-        <div class="cell-data"><span>Химия B</span><strong>${info.chemicalB.toFixed(3)}</strong></div>
-      </div>
-      <div class="gene-title">ПАРАМЕТРЫ ГЕНОМА</div>
-      <div class="gene-row"><span>Родительская линия</span><strong>${genome.parentUid ? `#${genome.parentUid}` : 'Основатель'}</strong></div>
-      <div class="gene-row"><span>Усвоение питания</span><strong>${t.uptake.toFixed(3)}</strong></div>
-      <div class="gene-row"><span>Порог деления</span><strong>${t.divisionThreshold.toFixed(2)}</strong></div>
-      <div class="gene-row"><span>Поддержание</span><strong>${t.maintenance.toFixed(4)}</strong></div>
-      <div class="gene-row"><span>Стоимость реакции</span><strong>${t.reactionCost.toFixed(4)}</strong></div>
-      <div class="gene-row"><span>Выделение сигнала</span><strong>${t.signalEmission.toFixed(3)}</strong></div>
-      <div class="gene-title">НЕЙРОННАЯ ПРОГРАММА</div>
-      <div class="gene-row"><span>Входы / скрытые / выходы</span><strong>6 / 4 / 3</strong></div>
-      <div class="gene-row"><span>Пример весов</span><strong>${genome.sampleWeights.slice(0, 3).map((v) => v.toFixed(2)).join(' · ')}</strong></div>
-    </div>`;
+    <div class="organism-summary">
+      <div class="organism-heading"><span class="organism-swatch" style="background:hsl(${hue} 52% 55%)"></span><div><strong>Организм ${info.organismId}</strong><small>${fmt(info.organismSize)} клеток · возраст ${fmt(info.organismAge)} тактов</small></div></div>
+      <div class="organism-facts"><div><span>Клеток в теле</span><strong>${fmt(info.organismSize)}</strong></div><div><span>Тип клетки</span><strong>${roleName}</strong></div><div><span>Родитель</span><strong>${info.organismParent ? `#${info.organismParent}` : 'Основатель'}</strong></div></div>
+    </div>
+    <div class="gene-title">СОСТОЯНИЕ КЛЕТКИ · ${info.x}, ${info.y}</div>
+    <div class="cell-data-grid">
+      <div class="cell-data"><span>Энергия</span><strong>${info.energy.toFixed(2)}</strong></div>
+      <div class="cell-data"><span>Соседи тела</span><strong>${info.sameOrganismNeighbors}</strong></div>
+      <div class="cell-data"><span>Химия A</span><strong>${info.chemicalA.toFixed(3)}</strong></div>
+      <div class="cell-data"><span>Химия B</span><strong>${info.chemicalB.toFixed(3)}</strong></div>
+    </div>
+    <div class="gene-title">НАСЛЕДУЕМАЯ ПРОГРАММА · ЛИНИЯ #${genome.uid}</div>
+    <div class="gene-row"><span>Поколение / популяция</span><strong>${genome.generation} · ${fmt(genome.population)}</strong></div>
+    <div class="gene-row"><span>Адгезия</span><strong>${t.adhesion.toFixed(3)}</strong></div>
+    <div class="gene-row"><span>Расселение</span><strong>${(t.dispersal * 100).toFixed(1)}%</strong></div>
+    <div class="gene-row"><span>Порог деления</span><strong>${t.divisionThreshold.toFixed(2)}</strong></div>
+    <div class="gene-row"><span>Усвоение питания</span><strong>${t.uptake.toFixed(3)}</strong></div>
+    <div class="gene-row"><span>Выделение сигнала</span><strong>${t.signalEmission.toFixed(3)}</strong></div>
+    <div class="gene-row"><span>Нейросеть</span><strong>6 → 4 → 3</strong></div>`;
 }
 
 function setRunning(value) {
@@ -272,7 +351,6 @@ function createWorld() {
   selectedCell = null;
   history = [];
   paletteUid.fill(0);
-  imageData = null;
   updateWorldHeader();
   updateStats();
   renderWorld();
@@ -336,13 +414,13 @@ $('recipeFile').addEventListener('change', async (event) => {
   if (!file) return;
   try {
     const recipe = JSON.parse(await file.text());
-    if (recipe.format !== 'xenos-experiment' || recipe.formatVersion !== 1 || !recipe.config || !Array.isArray(recipe.modeHistory)) {
-      throw new Error('Файл не является поддерживаемым XENOS replay recipe.');
+    if (recipe.format !== 'xenos-experiment' || recipe.formatVersion !== 2 || !recipe.config || !Array.isArray(recipe.modeHistory)) {
+      throw new Error('Expected a XENOS 0.2 replay recipe.');
     }
     const steps = Number(recipe.steps);
     if (!Number.isSafeInteger(steps) || steps < 0 || steps > 2_000_000) throw new Error('Некорректное или слишком большое число тактов.');
-    if (!WORLD_PROFILES[recipe.config.profile]) throw new Error('Неизвестный профиль мира.');
-    if (!recipe.modeHistory.length || recipe.modeHistory[0].tick !== 0) throw new Error('В рецепте отсутствует начальный режим.');
+    if (!WORLD_PROFILES[recipe.config.profile]) throw new Error('Unknown world profile.');
+    if (!recipe.modeHistory.length || recipe.modeHistory[0].tick !== 0) throw new Error('Replay recipe has no initial mode.');
     setRunning(false);
     $('runState').textContent = 'REPLAY';
     $('fieldNote').textContent = `Воспроизведение ${numberFormat.format(steps)} тактов…`;
@@ -350,7 +428,6 @@ $('recipeFile').addEventListener('change', async (event) => {
     selectedCell = null;
     history = [];
     paletteUid.fill(0);
-    imageData = null;
     updateWorldHeader();
     const changes = recipe.modeHistory;
     let eventIndex = 1;

@@ -1,44 +1,47 @@
 # XENOS Progress Log
 
-## Current milestone: 0.1 — deterministic cellular substrate (implemented prototype)
+## Current milestone: 0.2 — connected multicellular organisms and research UI
 
 ### Goal
-Create a small, dependency-free 2D prototype with deterministic seeds, distinct world physics profiles, cell-local state, inherited mutable neural transition rules, natural/directed experiment modes, and an inspectable canvas UI.
+Replace the original anonymous pixel-colony model with visible circular cells that form identifiable, connected organisms; make organism emergence, heritable morphology, budding and fission explicit while preserving deterministic replay and low-memory operation.
 
 ### Constraints
-- Target: MacBook Air M1, 8 GB RAM.
-- Default grid: 112x80; hard maximum for the first UI: 128x96.
-- Vanilla JavaScript + typed arrays for the prototype; simulation core remains isolated for later C++/WASM migration if profiling justifies it.
-- Preserve synchronous tick semantics and deterministic replay.
+- Target machine: MacBook Air M1, 8 GB RAM.
+- Default grid: 112×80; first UI supports 80×56, 112×80 and 128×96.
+- Dependency-free JavaScript + typed arrays; keep the simulation core independent from the DOM.
+- Synchronous updates, deterministic PRNG/hash decisions, and replayable experiments.
 
 ### Work completed
-- Created a dependency-free browser app and local static server on port 4178.
-- Added seeded PRNG and stable hash utilities. Simulation code does not call `Math.random()`.
-- Added four world profiles with distinct combinations of neighborhood, topology, nutrient distribution, diffusion, decay, regeneration, signal coupling, and crowding cost: Bloom, Oasis, Tidal, Relay.
-- Added synchronous 2D cellular updates with typed-array state, intracellular chemical channels, nutrient/signal fields, energy costs, density pressure, deterministic division conflict resolution, mutation, and inheritance.
-- Added a per-genome 6→4→3 neural transition program. It changes intracellular chemistry and emitted signals instead of selecting predefined agent actions. Signal sensitivity, emission scale, and emission energy cost are part of the seeded world genome.
-- Added inheritance and mutation of neural weights and cell traits; expanded the genome bank to 256 slots and preserve parent lineage UIDs when dead genome slots are reused.
-- Added natural and directed experiment modes. Directed mode changes the resource field as an environmental selection pressure rather than scripting agent decisions.
-- Added Canvas views for lineage identity, nutrients, signals, chemistry, and energy; cell/genome inspector; population chart; grid-size selector; speed/pause/single-step controls.
-- Added replay recipe export/import with seed/config, mode-change history, tick count, and expected state hash. Import re-runs the experiment in yielding batches and verifies the final hash.
-- Added 12 automated tests covering deterministic replay, seed variance, distinct substrates, reproduction/mutation, directed selection pressure, neighborhood geometry, replay recipes (including Oasis random resource islands), world-parameter hashes, crowding/carrying capacity, and non-decorative signal input.
-- Browser smoke test previously confirmed the 2D Canvas, world profile selection, directed mode, and cell inspector rendered correctly. The visual test environment throttled requestAnimationFrame while the tab was backgrounded; single-step action worked. The latest static app assets all respond HTTP 200 on the local server.
-- Density tuning fixed the previous full-grid Bloom carpet: with the default Bloom world at seed 424242 / 112x80 / 10,000 ticks (before latest signal-scale calibration), the population stabilized around 6,880 cells (76.8% coverage) with births and deaths both active. The subsequent signal-scale calibration retained this equilibrium at 10,000 ticks: 6,981 cells (77.9% coverage), 206 active lineages, 99,004 births and 92,107 deaths.
-- At seed 20261216 / 80x56 / 5,000 ticks after crowding and signal tuning:
-  - Bloom: 3,207 cells (71.6%), 116 active lineages, max generation 3.
-  - Oasis: 1,990 cells (44.4%), 88 active lineages, max generation 7.
-  - Tidal: 2,799 cells (62.5%), 107 active lineages, max generation 5.
-  - Relay: 2,438 cells (54.4%), 95 active lineages, max generation 4.
-- Signal sensor check at the same seed/profile run showed local signal above 0.02 around 689 Bloom cells, 201 Oasis cells, 406 Tidal cells, and 1,255 Relay cells. Relay showed the strongest collective signal field as expected from its slower signal decay and feedback law.
-- Default-grid benchmark after the final signal calibration: seed 424242 / Bloom / 112x80 / 10,000 ticks in 21.27 s, 6,981 live cells (77.9%), 206 active lineages, about 52 MB process RSS and 6 MB JS heap in Node. This is one local benchmark, not a universal browser frame-rate guarantee.
-
-### Next steps
-1. Do one final source review, verify the live app endpoint, and commit milestone 0.1.
-2. Future milestone: explicit multicellular organism segmentation and reproduction, speciation/novelty search, more evolvable rule structures, and structurally generated world families beyond the four current 2D grid profiles.
+- Replaced four clumped starting colonies with four isolated founder protocells. Founders choose resource-rich positions using seeded tie-breaking.
+- Added a separate organism-ID grid. Ordinary daughter cells inherit their parent's organism ID even when mutation creates a new genetic lineage.
+- Expanded inherited genomes with adhesion and dispersal traits. Adhesion biases local daughter placement toward same-organism neighbors; dispersal controls whether a mature surface cell can release a propagule.
+- Added position-dependent surface/core physiology. Exposed cells have higher nutrient access and higher maintenance; interior cells have lower nutrient access and lower maintenance. Surface cells with sufficient energy are marked as potential buds in the visualization/inspector.
+- Added detached spores: a mature organism can place a daughter at a vacant resource-rich site two grid cells away. The spore receives a new organism ID and explicit parent organism ID while inheriting the cell genome.
+- Added deterministic connected-component reconciliation after each tick. The largest connected component retains the existing ID; detached fragments receive new child organism IDs. Thus every live organism ID corresponds to exactly one connected body under that world's neighborhood topology.
+- Added organism statistics: number alive, multicellular bodies, largest body, spore births, physical fissions and active genetic lineages.
+- Changed the main renderer from a raw bitmap to individual circular cells. Same-organism cells share a hue, adjacent cells receive subtle tissue links, and surface/core/budding roles receive different shading.
+- Replaced the previous card-heavy dashboard with a quieter research-lab layout: compact world controls, one large living field, restrained ecology/population panels, and a cell/organism inspector.
+- Kept the nutrient, signal, chemistry and energy field views; replay recipes are now format version 2 / simulation version 0.2.0 and include organism identity in their state hash.
+- Added tests for single-cell founder growth, detached spores, parent identity, deterministic organism hashing, and the invariant that every living organism ID maps to one connected component.
+- Browser smoke test passed using the installed Chrome executable: circular-cell canvas rendered; selecting a founder opened its organism/cell/genome inspector; step controls advanced the world; organism and spore metrics updated; nutrient-view toggle and directed-mode toggle worked; no browser JS errors remained.
+- After 100 single steps in the browser smoke test, the default world showed 242 living cells, 10 organisms, 9 multicellular bodies, largest body 67 cells and 6 new spores (the page had also advanced before pausing).
+- All 16 automated tests pass; `npm run check` and `git diff --check` pass.
+- Long-run matched experiments at seed 20261217 / 80×56 / 5,000 ticks after connectivity reconciliation:
+  - Bloom: 3,727 cells; 747 organisms; 569 multicellular; largest 275; 663 spores; 395 fissions.
+  - Oasis: 1,964 cells; 599 organisms; 349 multicellular; largest 390; 100 spores; 572 fissions.
+  - Tidal: 3,315 cells; 773 organisms; 728 multicellular; largest 168; 353 spores; 1,233 fissions.
+  - Relay: 2,542 cells; 665 organisms; 573 multicellular; largest 115; 328 spores; 486 fissions.
+- Default-grid benchmark at seed 424242 / Bloom / 112×80 / 10,000 ticks: 7,664 cells, 1,399 connected organisms, 1,044 multicellular bodies, largest body 293 cells, 1,726 spores and 1,458 fissions. Node run: 32.7 s, about 47 MB RSS and 7 MB JS heap. This is a local core benchmark, not a browser frame-rate guarantee.
 
 ### Known limitations
-- Organisms are currently represented as cells sharing inherited genome lineages; explicit multicellular organism segmentation, symbiosis, and organism-level reproduction are not implemented yet.
-- Neural weights are inherited and mutated; gradient-based learning and online adaptation are not present in v0.1.
-- The four initial world profiles differ in substrate laws but still share a 2D regular grid. Graph/continuous substrates and structurally evolved physics are future milestones.
-- The replay recipe is a deterministic rerun recipe, not a byte-for-byte memory dump.
-- The prototype does not claim open-ended evolution or general intelligence; it is a reproducible experimental substrate.
+- Differentiation is currently positional and physiological (surface vs core), not a persistent genetic cell-type program.
+- Organisms are clonal bodies; symbiosis, sexual reproduction and multicellular developmental patterning are not implemented.
+- The neural network is inherited and mutated, not trained by backpropagation or online gradient descent.
+- World families still share a regular 2D grid; graph-based and continuous-field substrates are future work.
+- The replay recipe is a deterministic rerun recipe, not a byte-for-byte memory snapshot.
+- This is an experimental substrate, not a claim of open-ended evolution or general intelligence.
+
+### Next steps
+1. Review the final diff and run the complete verification suite once more.
+2. Commit milestone 0.2 with a clean working tree.
+3. Future work: persistent cell differentiation programs, colony/organism-level selection and novelty search, lineage trees, and additional world topologies.

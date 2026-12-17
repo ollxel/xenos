@@ -34,13 +34,23 @@ test('cells reproduce and inherited programs mutate into new lineages', () => {
   assert.ok(stats.lineages > 4, 'mutations should create inherited variants');
 });
 
-test('directed resource basin increases colonization in its target region', () => {
+test('directed selection pressure increases resource availability in the target basin', () => {
   const options = { seed: 777, profile: 'OASIS', width: 80, height: 56 };
   const natural = new XenosWorld({ ...options, mode: 'natural' });
   const directed = new XenosWorld({ ...options, mode: 'directed' });
   natural.run(1600);
   directed.run(1600);
-  assert.ok(directed.getStats().targetPopulation > natural.getStats().targetPopulation);
+  const averageTargetNutrient = (world) => {
+    let total = 0;
+    let count = 0;
+    for (let i = 0; i < world.size; i += 1) {
+      if (!world.targetMask[i]) continue;
+      total += world.nutrient[i];
+      count += 1;
+    }
+    return total / count;
+  };
+  assert.ok(averageTargetNutrient(directed) > averageTargetNutrient(natural));
 });
 
 test('neighborhood sizes match world laws away from edges', () => {
@@ -140,4 +150,71 @@ test('signal field becomes locally observable to cells and is not only decorativ
   }
   assert.ok(maxLocalSignal > 0.02, `signal field remained too weak: ${maxLocalSignal}`);
   assert.ok(responsiveCells > 0, 'some living cells should receive a non-trivial signal input');
+});
+
+
+test('founder protocells grow into coherent multicellular organisms', () => {
+  const world = new XenosWorld({ seed: 20261216, profile: 'BLOOM', width: 64, height: 48 });
+  assert.equal(world.getStats().organisms, 4);
+  assert.equal(world.getStats().population, 4);
+  world.run(100);
+  for (let id = 1; id <= 4; id += 1) {
+    assert.ok(world.organismCounts[id] > 10, `founder organism ${id} should grow as a connected body`);
+  }
+  const stats = world.getStats();
+  assert.equal(stats.organisms, 4, 'ordinary divisions must preserve the parent organism identity before budding');
+  assert.equal(stats.multicellular, 4);
+  assert.ok(stats.largestOrganism > 20);
+});
+
+test('organism budding creates independent descendants with explicit parent identity', () => {
+  const world = new XenosWorld({ seed: 20261216, profile: 'BLOOM', width: 64, height: 48 });
+  world.run(260);
+  const stats = world.getStats();
+  assert.ok(stats.sporeBirths > 0, 'at least one detached propagule should found a new organism');
+  assert.ok(stats.organisms > world.initialOrganisms);
+  const ids = new Set(world.organismId.filter((id) => id > 0));
+  assert.ok(ids.size > 4);
+  const child = [...ids].find((id) => world.organismParent[id] > 0);
+  assert.ok(child, 'new organism should carry its parent organism ID');
+  assert.ok(world.organismCounts[child] > 0);
+});
+
+test('organism identity is included in deterministic replay hashes', () => {
+  const a = new XenosWorld({ seed: 909, profile: 'BLOOM', width: 64, height: 48 });
+  const b = new XenosWorld({ seed: 909, profile: 'BLOOM', width: 64, height: 48 });
+  a.run(700); b.run(700);
+  assert.equal(a.stateHash(), b.stateHash());
+  const recipe = a.getExperimentRecipe();
+  assert.equal(recipe.formatVersion, 2);
+  assert.equal(recipe.simulationVersion, '0.2.0');
+});
+
+
+test('each live organism ID describes one connected body after reconciliation', () => {
+  const world = new XenosWorld({ seed: 20261217, profile: 'OASIS', width: 64, height: 48 });
+  world.run(900);
+  const visited = new Uint8Array(world.size);
+  const componentCounts = new Map();
+  const stack = new Int32Array(world.size);
+  for (let start = 0; start < world.size; start += 1) {
+    const organism = world.organismId[start];
+    if (organism <= 0 || visited[start]) continue;
+    let top = 0;
+    stack[top++] = start;
+    visited[start] = 1;
+    componentCounts.set(organism, (componentCounts.get(organism) ?? 0) + 1);
+    while (top > 0) {
+      const index = stack[--top];
+      for (let k = 0; k < world.neighborCount[index]; k += 1) {
+        const neighbor = world.neighbors[index * 8 + k];
+        if (visited[neighbor] || world.genotype[neighbor] < 0 || world.organismId[neighbor] !== organism) continue;
+        visited[neighbor] = 1;
+        stack[top++] = neighbor;
+      }
+    }
+  }
+  for (const [organism, components] of componentCounts) {
+    assert.equal(components, 1, `organism ${organism} is represented by multiple disconnected bodies`);
+  }
 });

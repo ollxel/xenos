@@ -1,9 +1,9 @@
 {
   "name": "xenos-artificial-life",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "A deterministic 2D artificial-life laboratory with evolvable neural cellular rules.",
+  "description": "A deterministic 2D artificial-life laboratory with connected, evolvable multicellular organisms.",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test",

@@ -5,9 +5,9 @@ export const HIDDEN = 4;
 export const OUTPUTS = 3;
 export const WEIGHT_COUNT = (INPUTS + 1) * HIDDEN + (HIDDEN + 1) * OUTPUTS;
 export const MAX_GENOMES = 256;
-export const TRAIT_COUNT = 5;
+export const TRAIT_COUNT = 7;
 
-const TRAIT = Object.freeze({ UPTAKE: 0, DIVISION: 1, MAINTENANCE: 2, REACTION_COST: 3, EMISSION: 4 });
+const TRAIT = Object.freeze({ UPTAKE: 0, DIVISION: 1, MAINTENANCE: 2, REACTION_COST: 3, EMISSION: 4, ADHESION: 5, DISPERSAL: 6 });
 
 export class GenomeBank {
   constructor(seed) {
@@ -35,6 +35,8 @@ export class GenomeBank {
     this.traits[t + TRAIT.MAINTENANCE] = 0.034 + rng() * 0.012;
     this.traits[t + TRAIT.REACTION_COST] = 0.0015 + rng() * 0.004;
     this.traits[t + TRAIT.EMISSION] = 0.035 + rng() * 0.13;
+    this.traits[t + TRAIT.ADHESION] = 0.38 + rng() * 0.5;
+    this.traits[t + TRAIT.DISPERSAL] = 0.045 + rng() * 0.055;
 
     const base = id * WEIGHT_COUNT;
     for (let i = 0; i < WEIGHT_COUNT; i += 1) this.weights[base + i] = (rng() - 0.5) * 0.22;
@@ -91,7 +93,7 @@ export class GenomeBank {
 
     for (let i = 0; i < TRAIT_COUNT; i += 1) {
       if (rng() < mutationRate) {
-        const sigma = i === TRAIT.DIVISION ? 0.22 : 0.075;
+        const sigma = i === TRAIT.DIVISION ? 0.22 : i === TRAIT.ADHESION ? 0.10 : i === TRAIT.DISPERSAL ? 0.009 : 0.075;
         this.traits[targetTrait + i] += (rng() * 2 - 1) * sigma;
       }
     }
@@ -100,6 +102,8 @@ export class GenomeBank {
     this.traits[targetTrait + TRAIT.MAINTENANCE] = clamp(this.traits[targetTrait + TRAIT.MAINTENANCE], 0.018, 0.09);
     this.traits[targetTrait + TRAIT.REACTION_COST] = clamp(this.traits[targetTrait + TRAIT.REACTION_COST], 0.0002, 0.018);
     this.traits[targetTrait + TRAIT.EMISSION] = clamp(this.traits[targetTrait + TRAIT.EMISSION], 0, 0.4);
+    this.traits[targetTrait + TRAIT.ADHESION] = clamp(this.traits[targetTrait + TRAIT.ADHESION], 0.12, 0.98);
+    this.traits[targetTrait + TRAIT.DISPERSAL] = clamp(this.traits[targetTrait + TRAIT.DISPERSAL], 0.002, 0.12);
 
     for (let i = 0; i < WEIGHT_COUNT; i += 1) {
       if (rng() < mutationRate * 2.8) this.weights[targetWeight + i] += (rng() * 2 - 1) * 0.24;
@@ -146,6 +150,8 @@ export class GenomeBank {
         maintenance: this.traits[t + TRAIT.MAINTENANCE],
         reactionCost: this.traits[t + TRAIT.REACTION_COST],
         signalEmission: this.traits[t + TRAIT.EMISSION],
+        adhesion: this.traits[t + TRAIT.ADHESION],
+        dispersal: this.traits[t + TRAIT.DISPERSAL],
       },
       sampleWeights: Array.from(this.weights.subarray(w, w + 8)),
     };

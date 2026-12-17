@@ -1,5 +1,5 @@
 import { createRng, hashCell, mix32, normalizeSeed } from './rng.js';
-import { GenomeBank, MAX_GENOMES } from './genetics.js';
+import { GenomeBank, MAX_GENOMES, TRAIT_COUNT } from './genetics.js';
 
 export const DEFAULT_WIDTH = 112;
 export const DEFAULT_HEIGHT = 80;
@@ -7,10 +7,10 @@ export const MAX_WIDTH = 128;
 export const MAX_HEIGHT = 96;
 
 export const WORLD_PROFILES = Object.freeze({
-  BLOOM: Object.freeze({ label: 'Bloom', subtitle: 'Мягкая диффузия · равномерное питание', neighborhood: 'moore', topology: 'torus', nutrientDiffusion: 0.15, nutrientDecay: 0.0025, signalDiffusion: 0.11, signalDecay: 0.13, regeneration: 0.0040, uptakeRate: 0.0115, energyYield: 11.6, reactionRate: 0.025, mutationRate: 0.018, distribution: 'uniform', feedback: 0, crowdingCost: 0.035 }),
-  OASIS: Object.freeze({ label: 'Oasis', subtitle: 'Оазисы · слабая диффузия · локальная конкуренция', neighborhood: 'vonNeumann', topology: 'bounded', nutrientDiffusion: 0.045, nutrientDecay: 0.0035, signalDiffusion: 0.07, signalDecay: 0.19, regeneration: 0.0021, uptakeRate: 0.0130, energyYield: 12.4, reactionRate: 0.022, mutationRate: 0.022, distribution: 'oasis', feedback: 0, crowdingCost: 0.025 }),
-  TIDAL: Object.freeze({ label: 'Tidal', subtitle: 'Пульсирующий поток ресурсов · шестиугольная окрестность', neighborhood: 'hex', topology: 'torus', nutrientDiffusion: 0.105, nutrientDecay: 0.008, signalDiffusion: 0.17, signalDecay: 0.10, regeneration: 0.0048, uptakeRate: 0.0105, energyYield: 11.0, reactionRate: 0.028, mutationRate: 0.019, distribution: 'tidal', feedback: 0, crowdingCost: 0.05 }),
-  RELAY: Object.freeze({ label: 'Relay', subtitle: 'Сигнальная обратная связь · ресурсы следуют за активностью', neighborhood: 'moore', topology: 'torus', nutrientDiffusion: 0.085, nutrientDecay: 0.004, signalDiffusion: 0.34, signalDecay: 0.035, regeneration: 0.0019, uptakeRate: 0.0110, energyYield: 11.8, reactionRate: 0.032, mutationRate: 0.024, distribution: 'relay', feedback: 0.0048, crowdingCost: 0.025 }),
+  BLOOM: Object.freeze({ label: 'Bloom', subtitle: 'Even resource field · moderate diffusion', neighborhood: 'moore', topology: 'torus', nutrientDiffusion: 0.15, nutrientDecay: 0.0025, signalDiffusion: 0.11, signalDecay: 0.13, regeneration: 0.0040, uptakeRate: 0.0115, energyYield: 11.6, reactionRate: 0.025, mutationRate: 0.018, distribution: 'uniform', feedback: 0, crowdingCost: 0.035 }),
+  OASIS: Object.freeze({ label: 'Oasis', subtitle: 'Localized nutrient sources · bounded edges', neighborhood: 'vonNeumann', topology: 'bounded', nutrientDiffusion: 0.045, nutrientDecay: 0.0035, signalDiffusion: 0.07, signalDecay: 0.19, regeneration: 0.0021, uptakeRate: 0.0130, energyYield: 12.4, reactionRate: 0.022, mutationRate: 0.022, distribution: 'oasis', feedback: 0, crowdingCost: 0.025 }),
+  TIDAL: Object.freeze({ label: 'Tidal', subtitle: 'Cyclic replenishment · hexagonal neighborhoods', neighborhood: 'hex', topology: 'torus', nutrientDiffusion: 0.105, nutrientDecay: 0.008, signalDiffusion: 0.17, signalDecay: 0.10, regeneration: 0.0048, uptakeRate: 0.0105, energyYield: 11.0, reactionRate: 0.028, mutationRate: 0.019, distribution: 'tidal', feedback: 0, crowdingCost: 0.05 }),
+  RELAY: Object.freeze({ label: 'Relay', subtitle: 'Long-range signals · feedback-coupled resources', neighborhood: 'moore', topology: 'torus', nutrientDiffusion: 0.085, nutrientDecay: 0.004, signalDiffusion: 0.34, signalDecay: 0.035, regeneration: 0.0019, uptakeRate: 0.0110, energyYield: 11.8, reactionRate: 0.032, mutationRate: 0.024, distribution: 'relay', feedback: 0.0048, crowdingCost: 0.025 }),
 });
 
 const MOORE = [[-1,-1],[0,-1],[1,-1],[-1,0],[1,0],[-1,1],[0,1],[1,1]];
@@ -34,6 +34,25 @@ export class XenosWorld {
 
     this.genotype = new Int16Array(this.size); this.genotype.fill(-1);
     this.nextGenotype = new Int16Array(this.size);
+    this.organismId = new Int32Array(this.size); this.organismId.fill(-1);
+    this.nextOrganismIdGrid = new Int32Array(this.size);
+    this.organismCounts = new Uint16Array(this.size + 1);
+    this.organismReserved = new Uint8Array(this.size + 1);
+    this.organismSporeProposed = new Uint8Array(this.size + 1);
+    this.organismParent = new Uint32Array(this.size + 1);
+    this.organismBornAt = new Uint32Array(this.size + 1);
+    this.organismVisited = new Uint8Array(this.size);
+    this.organismStack = new Int32Array(this.size);
+    this.componentCells = new Int32Array(this.size);
+    this.componentStarts = new Int32Array(this.size);
+    this.componentLengths = new Uint32Array(this.size);
+    this.componentOrganisms = new Int32Array(this.size);
+    this.largestComponentIndex = new Int32Array(this.size + 1);
+    this.largestComponentSize = new Uint32Array(this.size + 1);
+    this.largestComponentIndex.fill(-1);
+    this.nextOrganismId = 1;
+    this.totalOrganismBirths = 0;
+    this.totalOrganismFissions = 0;
     this.energy = new Float32Array(this.size); this.nextEnergy = new Float32Array(this.size);
     this.chemA = new Float32Array(this.size); this.nextChemA = new Float32Array(this.size);
     this.chemB = new Float32Array(this.size); this.nextChemB = new Float32Array(this.size);
@@ -43,6 +62,7 @@ export class XenosWorld {
     this.emission = new Float32Array(this.size);
     this.winner = new Int32Array(this.size);
     this.winnerPriority = new Uint32Array(this.size);
+    this.winnerKind = new Uint8Array(this.size);
     this.sourceProfile = new Float32Array(this.size);
     this.targetMask = new Uint8Array(this.size);
     this.oases = [];
@@ -80,6 +100,42 @@ export class XenosWorld {
           if (neighbor !== index) this.neighbors[index * 8 + count++] = neighbor;
         }
         this.neighborCount[index] = count;
+      }
+    }
+
+    const sporeOffsets = this.profile.neighborhood === 'vonNeumann'
+      ? [[0, -2], [-2, 0], [2, 0], [0, 2]]
+      : [[-2, -2], [0, -2], [2, -2], [-2, 0], [2, 0], [-2, 2], [0, 2], [2, 2]];
+    this.sporeNeighbors = new Int32Array(this.size * 8);
+    this.sporeMiddles = new Int32Array(this.size * 8);
+    this.sporeNeighborCount = new Uint8Array(this.size);
+    this.sporeNeighbors.fill(-1);
+    this.sporeMiddles.fill(-1);
+    for (let y = 0; y < this.height; y += 1) {
+      for (let x = 0; x < this.width; x += 1) {
+        const index = y * this.width + x;
+        let count = 0;
+        for (const [dx, dy] of sporeOffsets) {
+          let tx = x + dx;
+          let ty = y + dy;
+          let mx = x + dx / 2;
+          let my = y + dy / 2;
+          if (this.profile.topology === 'torus') {
+            tx = (tx + this.width) % this.width;
+            ty = (ty + this.height) % this.height;
+            mx = (mx + this.width) % this.width;
+            my = (my + this.height) % this.height;
+          } else if (tx < 0 || tx >= this.width || ty < 0 || ty >= this.height || mx < 0 || mx >= this.width || my < 0 || my >= this.height) {
+            continue;
+          }
+          const target = ty * this.width + tx;
+          const middle = my * this.width + mx;
+          if (target === index || target === middle) continue;
+          this.sporeNeighbors[index * 8 + count] = target;
+          this.sporeMiddles[index * 8 + count] = middle;
+          count += 1;
+        }
+        this.sporeNeighborCount[index] = count;
       }
     }
   }
@@ -149,27 +205,89 @@ export class XenosWorld {
 
   _seedOrganisms() {
     const founders = this.bank.createFounders(4);
-    const centers = [[0.42,0.44],[0.58,0.44],[0.42,0.56],[0.58,0.56]];
+    const chosen = [];
+    const minimumSpacing = Math.min(this.width, this.height) * 0.18;
     let planted = 0;
+
     for (let g = 0; g < founders.length; g += 1) {
-      const cx = Math.floor(centers[g][0] * this.width);
-      const cy = Math.floor(centers[g][1] * this.height);
-      for (let oy = -2; oy <= 2; oy += 1) for (let ox = -2; ox <= 2; ox += 1) {
-        if (ox * ox + oy * oy > 5) continue;
-        const x = cx + ox; const y = cy + oy;
-        if (x < 0 || x >= this.width || y < 0 || y >= this.height) continue;
-        const i = y * this.width + x;
+      let bestIndex = -1;
+      let bestScore = -Infinity;
+      for (let i = 0; i < this.size; i += 1) {
         if (this.genotype[i] >= 0) continue;
-        this.genotype[i] = founders[g];
-        this.energy[i] = 3.4 + this.rng() * 0.5;
-        this.chemA[i] = 0.36 + this.rng() * 0.18;
-        this.chemB[i] = 0.12 + this.rng() * 0.12;
-        planted += 1;
+        const x = i % this.width;
+        const y = Math.floor(i / this.width);
+        let spacingOkay = true;
+        for (const point of chosen) {
+          const dx = x - point.x;
+          const dy = y - point.y;
+          if (dx * dx + dy * dy < minimumSpacing * minimumSpacing) {
+            spacingOkay = false;
+            break;
+          }
+        }
+        if (!spacingOkay) continue;
+        const score = this.nutrient[i] + hashCell(this.seed, 0, i, 0x4f1bbcdc) / 4294967296 * 0.0001;
+        if (score > bestScore) {
+          bestScore = score;
+          bestIndex = i;
+        }
       }
+      if (bestIndex < 0) {
+        for (let i = 0; i < this.size; i += 1) {
+          if (this.genotype[i] < 0 && this.nutrient[i] > bestScore) {
+            bestScore = this.nutrient[i];
+            bestIndex = i;
+          }
+        }
+      }
+      if (bestIndex < 0) continue;
+
+      const x = bestIndex % this.width;
+      const y = Math.floor(bestIndex / this.width);
+      const organism = g + 1;
+      this.genotype[bestIndex] = founders[g];
+      this.organismId[bestIndex] = organism;
+      this.organismBornAt[organism] = 0;
+      this.organismParent[organism] = 0;
+      this.energy[bestIndex] = 7.8 + this.rng() * 0.65;
+      this.chemA[bestIndex] = 0.38 + this.rng() * 0.16;
+      this.chemB[bestIndex] = 0.12 + this.rng() * 0.14;
+      chosen.push({ x, y });
+      planted += 1;
     }
+
+    this.nextOrganismId = founders.length + 1;
     this.initialPopulation = planted;
+    this.initialOrganisms = planted;
     this.population = planted;
+    this._countOrganisms(this.organismId, true);
     this.bank.beginTick(this.genotype);
+  }
+
+  _countOrganisms(grid, resetReservations = false) {
+    this.organismCounts.fill(0);
+    if (resetReservations) {
+      this.organismReserved.fill(0);
+      this.organismSporeProposed.fill(0);
+    }
+    for (let i = 0; i < grid.length; i += 1) {
+      const id = grid[i];
+      if (id > 0 && id < this.organismCounts.length) this.organismCounts[id] += 1;
+    }
+  }
+
+  _allocateOrganismId(parentId) {
+    const limit = this.size;
+    for (let attempt = 0; attempt < limit; attempt += 1) {
+      const id = this.nextOrganismId;
+      this.nextOrganismId = id >= limit ? 1 : id + 1;
+      if (this.organismCounts[id] !== 0 || this.organismReserved[id] !== 0) continue;
+      this.organismReserved[id] = 1;
+      this.organismParent[id] = parentId;
+      this.organismBornAt[id] = this.tick;
+      return id;
+    }
+    return 0;
   }
 
   setMode(mode) {
@@ -191,15 +309,93 @@ export class XenosWorld {
     return source;
   }
 
+  _reconcileOrganismConnectivity() {
+    // Organism identity must match a physically connected body. If cell death breaks a body
+    // into separate components, the largest keeps its ID and each detached component becomes
+    // a daughter organism with an explicit parent link.
+    this._countOrganisms(this.organismId, true);
+    this.organismVisited.fill(0);
+    this.largestComponentSize.fill(0);
+    this.largestComponentIndex.fill(-1);
+
+    const visited = this.organismVisited;
+    const stack = this.organismStack;
+    const cells = this.componentCells;
+    const starts = this.componentStarts;
+    const lengths = this.componentLengths;
+    const componentOrganisms = this.componentOrganisms;
+    const largestSize = this.largestComponentSize;
+    const largestIndex = this.largestComponentIndex;
+    const grid = this.organismId;
+    const type = this.genotype;
+    let componentCount = 0;
+    let cellCursor = 0;
+
+    for (let start = 0; start < this.size; start += 1) {
+      const organism = grid[start];
+      if (organism <= 0 || type[start] < 0 || visited[start]) continue;
+
+      const component = componentCount++;
+      const cellStart = cellCursor;
+      componentOrganisms[component] = organism;
+      starts[component] = cellStart;
+      let stackSize = 0;
+      let componentSize = 0;
+      stack[stackSize++] = start;
+      visited[start] = 1;
+
+      while (stackSize > 0) {
+        const index = stack[--stackSize];
+        cells[cellCursor++] = index;
+        componentSize += 1;
+        const neighborStart = index * 8;
+        for (let k = 0; k < this.neighborCount[index]; k += 1) {
+          const neighbor = this.neighbors[neighborStart + k];
+          if (visited[neighbor] || type[neighbor] < 0 || grid[neighbor] !== organism) continue;
+          visited[neighbor] = 1;
+          stack[stackSize++] = neighbor;
+        }
+      }
+
+      lengths[component] = componentSize;
+      if (componentSize > largestSize[organism]) {
+        largestSize[organism] = componentSize;
+        largestIndex[organism] = component;
+      }
+    }
+
+    let fissions = 0;
+    for (let component = 0; component < componentCount; component += 1) {
+      const parentOrganism = componentOrganisms[component];
+      if (largestIndex[parentOrganism] === component) continue;
+      const childOrganism = this._allocateOrganismId(parentOrganism);
+      if (childOrganism === 0) continue;
+      const start = starts[component];
+      const end = start + lengths[component];
+      for (let cursor = start; cursor < end; cursor += 1) {
+        grid[cells[cursor]] = childOrganism;
+      }
+      this.organismCounts[parentOrganism] = Math.max(0, this.organismCounts[parentOrganism] - lengths[component]);
+      this.organismCounts[childOrganism] = lengths[component];
+      fissions += 1;
+    }
+
+    this.totalOrganismFissions += fissions;
+    this.lastFissions = fissions;
+    return fissions;
+  }
+
   step() {
     const n = this.size;
     const oldType = this.genotype;
+    const oldOrg = this.organismId;
     const oldEnergy = this.energy;
     const oldA = this.chemA;
     const oldB = this.chemB;
     const oldNutrient = this.nutrient;
     const oldSignal = this.signal;
     const nextType = this.nextGenotype;
+    const nextOrg = this.nextOrganismIdGrid;
     const nextEnergy = this.nextEnergy;
     const nextA = this.nextChemA;
     const nextB = this.nextChemB;
@@ -208,11 +404,14 @@ export class XenosWorld {
     const bank = this.bank;
 
     bank.beginTick(oldType);
+    this._countOrganisms(oldOrg, true);
     nextType.fill(-1);
+    nextOrg.fill(-1);
     this.consumed.fill(0);
     this.emission.fill(0);
     this.winner.fill(-1);
     this.winnerPriority.fill(0xffffffff);
+    this.winnerKind.fill(0);
 
     let survivors = 0;
     let deaths = 0;
@@ -223,81 +422,139 @@ export class XenosWorld {
     for (let i = 0; i < n; i += 1) {
       const genomeId = oldType[i];
       if (genomeId < 0) continue;
+      const organismId = oldOrg[i];
       const start = i * 8;
       const count = neighborCount[i];
       let occupied = 0;
+      let sameOrganismNeighbors = 0;
       let signalSum = 0;
       for (let k = 0; k < count; k += 1) {
         const neighbor = neighbors[start + k];
-        if (oldType[neighbor] >= 0) occupied += 1;
+        if (oldType[neighbor] >= 0) {
+          occupied += 1;
+          if (oldOrg[neighbor] === organismId) sameOrganismNeighbors += 1;
+        }
         signalSum += oldSignal[neighbor];
       }
       const density = count > 0 ? occupied / count : 0;
+      const sameDensity = count > 0 ? sameOrganismNeighbors / count : 0;
       const localSignal = count > 0 ? signalSum / count : 0;
-      const traitBase = genomeId * 5;
+      const surface = sameOrganismNeighbors < Math.max(2, Math.ceil(count * 0.68));
+      const traitBase = genomeId * TRAIT_COUNT;
       const uptakeTrait = bank.traits[traitBase];
       const divisionThreshold = bank.traits[traitBase + 1];
-      const maintenance = bank.traits[traitBase + 2];
+      const baseMaintenance = bank.traits[traitBase + 2];
       const reactionCost = bank.traits[traitBase + 3];
       const emissionTrait = bank.traits[traitBase + 4];
+      const adhesionTrait = bank.traits[traitBase + 5];
+      const dispersalTrait = bank.traits[traitBase + 6];
 
       inputs[0] = clamp(oldEnergy[i] / (divisionThreshold * 1.5), 0, 1) * 2 - 1;
       inputs[1] = clamp(oldNutrient[i], 0, 1) * 2 - 1;
       inputs[2] = oldA[i] * 2 - 1;
       inputs[3] = oldB[i] * 2 - 1;
       inputs[4] = clamp(localSignal * this.worldGenome.signalSensitivity, 0, 1) * 2 - 1;
-      inputs[5] = density * 2 - 1;
+      inputs[5] = sameDensity * 2 - 1;
       bank.evaluate(genomeId, inputs, hidden, outputs);
 
       const a = clamp(oldA[i] + outputs[0] * this.profile.reactionRate, 0, 1);
       const b = clamp(oldB[i] + outputs[1] * this.profile.reactionRate, 0, 1);
-      const uptakeCapacity = this.profile.uptakeRate * uptakeTrait * (0.78 + 0.68 * a) / (0.82 + 0.58 * b);
+      const uptakeAccess = surface ? 1.12 : 0.76;
+      const maintenance = baseMaintenance * (surface ? 1 : 0.74);
+      const uptakeCapacity = this.profile.uptakeRate * uptakeTrait * uptakeAccess * (0.78 + 0.68 * a) / (0.82 + 0.58 * b);
       const uptake = Math.min(oldNutrient[i], uptakeCapacity);
+      const secretion = Math.max(0, outputs[2]) * emissionTrait * this.worldGenome.emissionScale;
       const crowdingPenalty = this.worldGenome.crowdingCost * density * density;
       const energy = oldEnergy[i] + uptake * this.profile.energyYield - maintenance - crowdingPenalty
         - (Math.abs(outputs[0]) + Math.abs(outputs[1])) * reactionCost
-        - this.emission[i] * this.worldGenome.signalEnergyCost;
+        - secretion * this.worldGenome.signalEnergyCost;
       this.consumed[i] = uptake;
-      this.emission[i] = Math.max(0, outputs[2]) * emissionTrait * this.worldGenome.emissionScale;
+      this.emission[i] = secretion;
 
       if (energy <= 0.015) {
         deaths += 1;
         continue;
       }
       nextType[i] = genomeId;
+      nextOrg[i] = organismId;
       nextEnergy[i] = Math.min(energy, divisionThreshold * 1.7);
       nextA[i] = a;
       nextB[i] = b;
       survivors += 1;
 
       if (energy < divisionThreshold || count === 0) continue;
-      const offset = hashCell(this.seed, this.tick, i, 0x68bc21eb) % count;
-      let target = -1;
-      for (let attempt = 0; attempt < count; attempt += 1) {
-        const neighbor = neighbors[start + ((offset + attempt) % count)];
-        if (oldType[neighbor] < 0 && nextType[neighbor] < 0) {
-          target = neighbor;
-          break;
+
+      // A mature surface cell releases a propagule beyond the membrane.
+      // It may cross occupied substrate, but only lands in a vacant nutrient-rich site.
+      // The descendant receives a new organism ID and starts an independent body.
+      const organismSize = this.organismCounts[organismId] || 0;
+      if (surface && organismSize >= 12 && energy >= divisionThreshold * 0.9
+        && !this.organismSporeProposed[organismId]) {
+        const sporeRoll = hashCell(this.seed, this.tick, i, 0x3c6ef372) / 4294967296;
+        if (sporeRoll < dispersalTrait) {
+          const sporeStart = i * 8;
+          const sporeCount = this.sporeNeighborCount[i];
+          let sporeTarget = -1;
+          let sporeScore = -Infinity;
+          for (let k = 0; k < sporeCount; k += 1) {
+            const target = this.sporeNeighbors[sporeStart + k];
+            const middle = this.sporeMiddles[sporeStart + k];
+            if (target < 0 || oldType[target] >= 0 || nextType[target] >= 0) continue;
+            const score = oldNutrient[target] + hashCell(this.seed, this.tick, target, i ^ 0xa54ff53a) / 4294967296 * 0.0001;
+            if (score > sporeScore) { sporeScore = score; sporeTarget = target; }
+          }
+          if (sporeTarget >= 0) {
+            const priority = hashCell(this.seed, this.tick, i, sporeTarget ^ 0x02e5be93);
+            if (priority < this.winnerPriority[sporeTarget]) {
+              this.winnerPriority[sporeTarget] = priority;
+              this.winner[sporeTarget] = i;
+              this.winnerKind[sporeTarget] = 1;
+              this.organismSporeProposed[organismId] = 1;
+              continue;
+            }
+          }
         }
+      }
+
+      // Choose a daughter site by a heritable trade-off: adhesion packs bodies together,
+      // while low adhesion lets nutrient gradients pull growth toward open patches.
+      let target = -1;
+      let targetScore = -Infinity;
+      for (let k = 0; k < count; k += 1) {
+        const candidate = neighbors[start + k];
+        if (oldType[candidate] >= 0 || nextType[candidate] >= 0) continue;
+        const candidateStart = candidate * 8;
+        let candidateCohesion = 0;
+        for (let j = 0; j < neighborCount[candidate]; j += 1) {
+          if (oldOrg[neighbors[candidateStart + j]] === organismId && oldType[neighbors[candidateStart + j]] >= 0) candidateCohesion += 1;
+        }
+        const cohesionScore = candidateCohesion / Math.max(1, neighborCount[candidate]);
+        const resourceScore = clamp(oldNutrient[candidate], 0, 1);
+        const tieBreak = hashCell(this.seed, this.tick, i, candidate ^ 0x510e527f) / 4294967296 * 0.0001;
+        const score = adhesionTrait * cohesionScore + (1 - adhesionTrait) * resourceScore * 0.82 + tieBreak;
+        if (score > targetScore) { targetScore = score; target = candidate; }
       }
       if (target < 0) continue;
       const priority = hashCell(this.seed, this.tick, i, target ^ 0x02e5be93);
       if (priority < this.winnerPriority[target]) {
         this.winnerPriority[target] = priority;
         this.winner[target] = i;
+        this.winnerKind[target] = 0;
       }
     }
 
     let births = 0;
+    let organismBirths = 0;
     for (let target = 0; target < n; target += 1) {
       const parentIndex = this.winner[target];
       if (parentIndex < 0 || nextType[target] >= 0) continue;
       const parentId = nextType[parentIndex];
       if (parentId < 0) continue;
-      const traitBase = parentId * 5;
+      const parentOrganism = nextOrg[parentIndex];
+      const traitBase = parentId * TRAIT_COUNT;
       const threshold = bank.traits[traitBase + 1];
       const parentEnergy = nextEnergy[parentIndex];
-      if (parentEnergy < threshold) continue;
+      const isSpore = this.winnerKind[target] === 1;
 
       const mutationRoll = hashCell(this.seed, this.tick, parentIndex, target ^ 0x7f4a7c15) / 4294967296;
       let childId = parentId;
@@ -305,9 +562,21 @@ export class XenosWorld {
         const mutationRng = createRng(mix32(hashCell(this.seed, this.tick, parentIndex, target ^ 0x9e3779b9)));
         childId = bank.mutate(parentId, mutationRng, this.mutationRate);
       }
-      const childEnergy = Math.min(1.65, parentEnergy * 0.29);
-      nextEnergy[parentIndex] = Math.max(0.02, parentEnergy - childEnergy - 0.34);
+      const childEnergy = isSpore ? Math.min(2.35, parentEnergy * 0.27) : Math.min(1.65, parentEnergy * 0.29);
+      const divisionCost = isSpore ? 0.62 : 0.34;
+      if (parentEnergy < childEnergy + divisionCost + (isSpore ? 0.1 : 0)) continue;
+
+      let childOrganism = parentOrganism;
+      if (isSpore) {
+        childOrganism = this._allocateOrganismId(parentOrganism);
+        if (childOrganism === 0) continue;
+        this.organismCounts[childOrganism] += 1;
+        organismBirths += 1;
+      }
+
+      nextEnergy[parentIndex] = Math.max(0.02, parentEnergy - childEnergy - divisionCost);
       nextType[target] = childId;
+      nextOrg[target] = childOrganism;
       nextEnergy[target] = childEnergy;
       nextA[target] = nextA[parentIndex];
       nextB[target] = nextB[parentIndex];
@@ -341,16 +610,20 @@ export class XenosWorld {
     }
 
     this.genotype = this.nextGenotype; this.nextGenotype = oldType;
+    this.organismId = this.nextOrganismIdGrid; this.nextOrganismIdGrid = oldOrg;
     this.energy = this.nextEnergy; this.nextEnergy = oldEnergy;
     this.chemA = this.nextChemA; this.nextChemA = oldA;
     this.chemB = this.nextChemB; this.nextChemB = oldB;
     this.nutrient = nutrientNext; this.nextNutrient = oldNutrient;
     this.signal = signalNext; this.nextSignal = oldSignal;
     this.tick += 1;
+    const fissions = this._reconcileOrganismConnectivity();
     this.totalBirths += births;
     this.totalDeaths += deaths;
+    this.totalOrganismBirths += organismBirths;
     this.lastBirths = births;
     this.lastDeaths = deaths;
+    this.lastFissions = fissions;
     this.population = survivors + births;
     return this.population;
   }
@@ -363,6 +636,7 @@ export class XenosWorld {
 
   getStats() {
     this.bank.beginTick(this.genotype);
+    this._countOrganisms(this.organismId, false);
     let population = 0;
     let energySum = 0;
     let chemicalSum = 0;
@@ -382,13 +656,30 @@ export class XenosWorld {
         maxGeneration = Math.max(maxGeneration, this.bank.generation[i]);
       }
     }
+    let organisms = 0;
+    let multicellular = 0;
+    let largestOrganism = 0;
+    let organismCells = 0;
+    for (let id = 1; id < this.organismCounts.length; id += 1) {
+      const count = this.organismCounts[id];
+      if (!count) continue;
+      organisms += 1;
+      if (count > 1) multicellular += 1;
+      if (count > largestOrganism) largestOrganism = count;
+      organismCells += count;
+    }
     return {
-      tick: this.tick, population, lineages,
+      tick: this.tick, population, lineages, organisms, multicellular, largestOrganism,
+      organismBirths: this.totalOrganismBirths + this.totalOrganismFissions,
+      sporeBirths: this.totalOrganismBirths,
+      fissions: this.totalOrganismFissions,
       averageEnergy: population ? energySum / population : 0,
       averageChemistry: population ? chemicalSum / (population * 2) : 0,
       births: this.totalBirths, deaths: this.totalDeaths,
       lastBirths: this.lastBirths ?? 0, lastDeaths: this.lastDeaths ?? 0,
+      lastFissions: this.lastFissions ?? 0,
       targetPopulation, maxGeneration, density: population / this.size,
+      organismCoverage: organismCells / this.size,
     };
   }
 
@@ -399,10 +690,31 @@ export class XenosWorld {
     const index = cy * this.width + cx;
     const genomeId = this.genotype[index];
     if (genomeId < 0) return { x: cx, y: cy, alive: false, nutrient: this.nutrient[index], signal: this.signal[index] };
+
+    this.bank.beginTick(this.genotype);
+    this._countOrganisms(this.organismId, false);
+    const organism = this.organismId[index];
+    let sameNeighbors = 0;
+    for (let k = 0; k < this.neighborCount[index]; k += 1) {
+      const neighbor = this.neighbors[index * 8 + k];
+      if (this.genotype[neighbor] >= 0 && this.organismId[neighbor] === organism) sameNeighbors += 1;
+    }
+    const surface = sameNeighbors < Math.max(2, Math.ceil(this.neighborCount[index] * 0.68));
+    const divisionThreshold = this.bank.traits[genomeId * TRAIT_COUNT + 1];
+    const role = surface
+      ? (this.energy[index] >= divisionThreshold * 0.82 ? 'bud' : 'membrane')
+      : 'core';
     return {
       x: cx, y: cy, alive: true,
       energy: this.energy[index], chemicalA: this.chemA[index], chemicalB: this.chemB[index],
       nutrient: this.nutrient[index], signal: this.signal[index],
+      cellRole: role,
+      organismId: organism,
+      organismSize: this.organismCounts[organism],
+      organismParent: this.organismParent[organism] || null,
+      organismBornAt: this.organismBornAt[organism],
+      organismAge: this.tick - this.organismBornAt[organism],
+      sameOrganismNeighbors: sameNeighbors,
       genome: this.bank.getInfo(genomeId),
     };
   }
@@ -410,8 +722,8 @@ export class XenosWorld {
   getExperimentRecipe() {
     return {
       format: 'xenos-experiment',
-      formatVersion: 1,
-      simulationVersion: '0.1.0',
+      formatVersion: 2,
+      simulationVersion: '0.2.0',
       config: { seed: this.seed, profile: this.profileKey, width: this.width, height: this.height, mutationRate: this.mutationRate, crowdingCost: this.worldGenome.crowdingCost, initialMode: this.modeHistory[0].mode },
       modeHistory: this.modeHistory.map((entry) => ({ tick: entry.tick, mode: entry.mode })),
       steps: this.tick,
@@ -443,6 +755,8 @@ export class XenosWorld {
     let hash = 2166136261;
     const mix = (value) => { hash ^= value >>> 0; hash = Math.imul(hash, 16777619) >>> 0; };
     mix(this.seed); mix(this.tick); mix(this.width); mix(this.height); mix(this.mode === 'directed' ? 1 : 0);
+    mix(this.totalOrganismBirths);
+    mix(this.totalOrganismFissions);
     for (let i = 0; i < this.profileKey.length; i += 1) mix(this.profileKey.charCodeAt(i));
     mix(Math.round(this.mutationRate * 1000000));
     mix(Math.round(this.worldGenome.nutrientDiffusion * 1000000));
@@ -454,8 +768,10 @@ export class XenosWorld {
     mix(Math.round(this.worldGenome.signalEnergyCost * 1000000));
     mix(Math.round(this.worldGenome.regeneration * 1000000));
     mix(Math.round(this.worldGenome.crowdingCost * 1000000));
+    this._countOrganisms(this.organismId, false);
     for (let i = 0; i < this.size; i += 1) {
       mix(this.genotype[i] + 1);
+      mix(this.organismId[i] + 1);
       mix(Math.round(this.energy[i] * 10000));
       mix(Math.round(this.chemA[i] * 10000));
       mix(Math.round(this.chemB[i] * 10000));
@@ -466,10 +782,17 @@ export class XenosWorld {
     for (let id = 0; id < MAX_GENOMES; id += 1) {
       if (this.bank.liveCounts[id] === 0) continue;
       mix(this.bank.uid[id]); mix(this.bank.generation[id]);
-      const t = id * 5;
-      for (let k = 0; k < 5; k += 1) mix(Math.round(this.bank.traits[t + k] * 100000));
+      const t = id * TRAIT_COUNT;
+      for (let k = 0; k < TRAIT_COUNT; k += 1) mix(Math.round(this.bank.traits[t + k] * 100000));
       const w = id * 43;
       for (let k = 0; k < 43; k += 1) mix(Math.round(this.bank.weights[w + k] * 100000));
+    }
+    for (let id = 1; id < this.organismCounts.length; id += 1) {
+      if (!this.organismCounts[id]) continue;
+      mix(id);
+      mix(this.organismParent[id]);
+      mix(this.organismBornAt[id]);
+      mix(this.organismCounts[id]);
     }
     return hash.toString(16).padStart(8, '0');
   }

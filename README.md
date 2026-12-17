@@ -1,8 +1,8 @@
 # XENOS
 
-**An experimental 2D artificial-life laboratory.** XENOS explores how different environmental laws and inherited local transition programs can produce persistent, reproducing cellular structures.
+**An experimental 2D artificial-life laboratory.** XENOS explores how environmental laws and inherited local transition programs can produce connected, multicellular bodies that grow, differentiate, split and reproduce.
 
-The first milestone is intentionally small and runs without third-party dependencies. It targets low-memory machines: a 112x80 default world, compact typed-array state, deterministic updates, and a lightweight Canvas renderer.
+The project targets low-memory machines: a 112×80 default world, compact typed-array state, deterministic synchronous updates, and a lightweight Canvas renderer. Individual cells are drawn as circles; adjacent clonal cells share an organism identity, a coherent colour and subtle tissue links.
 
 ## Run
 
@@ -19,20 +19,20 @@ npm test
 npm run check
 ```
 
-## What exists in v0.1
+## What exists in v0.2
 
-- Seeded world generation and deterministic replay.
-- Several 2D environmental profiles with different resource and signal dynamics.
-- Cells with energy and internal chemical state.
-- Small neural cellular programs that transform local observations into chemical/signal state changes; signal sensing and emission have seeded world-level parameters and an energy cost.
-- Inheritance, weight/trait mutation, division, death, density-dependent crowding, and lineage tracking.
-- Natural and directed (target-region colonization) experiments.
-- Canvas visualization modes for living lineages, nutrients, signals, chemistry, and energy.
-- World-genome inspector, population metrics, cell/genome inspection, and selectable grid sizes.
-- Export/import of deterministic replay recipes, including mode-change history and a final state hash.
+- Four distinct 2D environmental families: Bloom, Oasis, Tidal and Relay.
+- Four isolated protocell founders per world; ordinary daughter cells inherit the parent organism ID.
+- Genetic lineage and organism identity are separate concepts: a mutated cell can remain part of the same body.
+- Heritable adhesion biases growth toward neighboring cells from the same body. Nutrient availability also influences the growth front.
+- Position-dependent surface/core physiology: exposed cells obtain more nutrients, while interior cells pay lower maintenance costs.
+- A small inherited neural program (6→4→3) modifies intracellular chemistry and emitted signals.
+- Mature organisms can release detached propagules that seed new organisms. When cell death disconnects a body, the largest component retains its identity and detached fragments become parent-linked daughter organisms.
+- Deterministic identity, ancestry, population and fission statistics; reproducible replay recipes (format version 2).
+- A clean research interface with circular cell rendering, organism-level inspection, environment views, and experiment controls.
 
-## What this is not yet
+## Current limitations
 
-This prototype does not claim to produce open-ended intelligence. It establishes a reproducible substrate on which we can test self-maintaining cellular systems, density-dependent ecology, locally coupled neural cellular rules, evolutionary dynamics, and more radically different world laws.
+This prototype does not claim to produce open-ended intelligence. Morphology emerges from grid-based clonal growth and heritable placement bias; cell roles are currently position-dependent rather than permanently specialized cell types. There is no symbiosis, sexual reproduction, or learned gradient-based adaptation yet. The four world families still share a regular 2D grid.
 
 See [the architecture notes](docs/ARCHITECTURE.md) and [the progress log](AGENT_PROGRESS.md).

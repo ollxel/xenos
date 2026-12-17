@@ -1,8 +1,8 @@
 # XENOS
 
-**An experimental 2D artificial-life laboratory.** XENOS explores how environmental laws and inherited local transition programs can produce connected, multicellular bodies that grow, differentiate, split and reproduce.
+**A continuous-space artificial-life laboratory.** XENOS is a small Particle-Life-inspired simulation in which cells move as free particles, form soft-body clusters, differentiate into functional roles, and reproduce into open space.
 
-The project targets low-memory machines: a 112×80 default world, compact typed-array state, deterministic synchronous updates, and a lightweight Canvas renderer. Individual cells are drawn as circles; adjacent clonal cells share an organism identity, a coherent colour and subtle tissue links.
+There is no cell lattice. Particle positions and velocities are floating-point values in a continuous 2D toroidal world. A spatial hash is used only as a broad-phase neighbour-search accelerator; it never snaps or quantizes particle coordinates.
 
 ## Run
 
@@ -12,6 +12,8 @@ npm start
 
 Open <http://127.0.0.1:4178>.
 
+The interface starts in English. Use the language selector in the top bar to switch to Russian; the selection is remembered across reloads.
+
 ## Test
 
 ```sh
@@ -19,20 +21,22 @@ npm test
 npm run check
 ```
 
-## What exists in v0.2
+## What exists in v0.3
 
-- Four distinct 2D environmental families: Bloom, Oasis, Tidal and Relay.
-- Four isolated protocell founders per world; ordinary daughter cells inherit the parent organism ID.
-- Genetic lineage and organism identity are separate concepts: a mutated cell can remain part of the same body.
-- Heritable adhesion biases growth toward neighboring cells from the same body. Nutrient availability also influences the growth front.
-- Position-dependent surface/core physiology: exposed cells obtain more nutrients, while interior cells pay lower maintenance costs.
-- A small inherited neural program (6→4→3) modifies intracellular chemistry and emitted signals.
-- Mature organisms can release detached propagules that seed new organisms. When cell death disconnects a body, the largest component retains its identity and detached fragments become parent-linked daughter organisms.
-- Deterministic identity, ancestry, population and fission statistics; reproducible replay recipes (format version 2).
-- A clean research interface with circular cell rendering, organism-level inspection, environment views, and experiment controls.
+- **Continuous particle physics:** floating-point positions/velocities, toroidal wrapping, soft-body cohesion, short-range repulsion, active motility and nutrient-gradient movement.
+- **Spatial organisms:** four separated protocell founders seed independent clusters. Same-organism cells adhere at a preferred distance; different organisms repel at very short range.
+- **Five visible cell roles:** core, harvester, membrane, motor and reproductive. Roles have distinct visuals and affect energy uptake, adhesion, motility and division.
+- **Inherited regulation:** founders have different regulatory biases; daughter cells inherit expression state and genomes, while mutations can alter their future behaviour.
+- **Continuous environments:** Bloom's broad resource field, Oasis nutrient wells, Tidal moving bands and Relay interference-like fields. Directed mode adds a continuous nutrient basin.
+- **Growth into free space:** cells divide at deterministic floating-point offsets only when there is room; an energy requirement and post-division recovery interval prevent runaway filling.
+- **Organism inspection:** select a particle to highlight its whole cluster and inspect its role, energy, movement, ancestry, genetic traits and the role composition of its organism.
+- **Reproducible experiments:** deterministic seed/hash state and version-3 particle replay recipes with recorded mode changes.
+- **Bilingual research UI:** a complete English/Russian interface, including dynamic status and accessibility labels.
 
 ## Current limitations
 
-This prototype does not claim to produce open-ended intelligence. Morphology emerges from grid-based clonal growth and heritable placement bias; cell roles are currently position-dependent rather than permanently specialized cell types. There is no symbiosis, sexual reproduction, or learned gradient-based adaptation yet. The four world families still share a regular 2D grid.
+This is an experimental 2D substrate, not a claim of open-ended evolution or general intelligence. The five roles are regulatory phenotypes driven by inherited biases, local signals, resources and energy; they are not yet a full developmental genome that can build arbitrary body plans. Organisms are still primarily clonal, with no symbiosis or sexual reproduction. The world is toroidal and two-dimensional; 3D space and non-Euclidean environments are future work.
+
+The older lattice prototype remains in `src/core/world.js` for its historical regression tests. **The browser application uses `src/core/particle_world.js`, not the lattice engine.**
 
 See [the architecture notes](docs/ARCHITECTURE.md) and [the progress log](AGENT_PROGRESS.md).

@@ -1,12 +1,12 @@
 {
   "name": "xenos-artificial-life",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "A deterministic 2D artificial-life laboratory with connected, evolvable multicellular organisms.",
+  "description": "A deterministic continuous-space particle-life laboratory with emergent cell roles and multicellular organisms.",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test",
-    "check": "node --check src/main.js && node --check src/core/world.js && node --check server.mjs"
+    "check": "node --check src/main.js && node --check src/core/world.js && node --check src/core/particle_world.js && node --check server.mjs"
   }
 }

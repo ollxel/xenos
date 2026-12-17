@@ -1,53 +1,76 @@
-# Architecture — v0.2
+# Architecture — v0.3 continuous particle life
 
-## Design principle
+## Runtime model
 
-The simulation is not an ecosystem of hand-coded agents. It is a synchronous 2D cellular substrate with an explicit organism layer. Every living cell carries inherited parameters and a tiny neural transition program. The program receives normalized local observations and changes internal chemical state and emitted signal. The world controls resource and signal transport, exposes its own signal sensitivity and emission scale, and applies a local crowding cost that makes dense packing energetically expensive. Reproduction is a substrate-level operation paid for with stored energy; offspring inherit and mutate the parent's program. Genetic lineage and organism identity are deliberately separate: a mutated child can remain part of its parent body.
+The browser application runs `ParticleWorld` from `src/core/particle_world.js`. It is not a cellular automaton. Each living cell is a particle with floating-point position and velocity, energy, signal, age, genetic-lineage identity, organism identity and a five-channel cell-role expression vector.
 
-## Organisms and morphogenesis
+The world is a continuous 2D torus. Positions wrap at the domain boundary. There are no coordinate-to-cell conversions, occupancy arrays or Moore/von Neumann neighborhoods in the runtime particle engine.
 
-Each founder begins as one protocell with its own organism ID. Ordinary daughter cells inherit that ID and are placed in one of the parent's vacant neighboring sites. The heritable adhesion trait weights placement toward sites with more same-organism neighbors; lower adhesion allows nutrient-rich vacancies to influence the growth front. Thus shape follows local growth, not a pre-authored body plan.
+A spatial hash partitions the domain only to accelerate broad-phase neighbour lookup. A query visits nearby hash buckets and then filters candidates by actual Euclidean distance. Particle coordinates are never rounded to bucket centres, and physics is evaluated using the original floating-point positions.
 
-Surface/core differentiation is position-dependent. Cells with fewer same-organism neighbors are considered exposed: they get greater nutrient access and pay higher maintenance. Cells in the interior get lower maintenance and reduced nutrient access. An energetic surface cell in a mature body can release a propagule to a vacant site two cells away. The propagule inherits the parent's genome but receives a new organism ID and parent link.
+## Soft-body particle interactions
 
-After each synchronous update, a deterministic connected-component pass checks every organism ID using the world's actual neighborhood topology. The largest connected component keeps its identity; disconnected fragments are reclassified as daughter organisms with a parent link. This ensures that one organism ID always describes one spatially connected body. These fission events are counted separately from spore births.
+The particle radius is approximately 4.6 world units, with a preferred same-organism separation of about 10.35 units and an interaction radius of 25 units.
+
+- Same-organism particles repel when too close and attract weakly when outside their preferred separation. Heritable adhesion and membrane expression change the cohesion strength.
+- Particles from different organisms repel at short range, helping clusters remain spatially distinct.
+- Active movement combines local forces, continuous nutrient gradients, inherited motor bias, local signal and deterministic perturbations.
+- Cell divisions propose a small floating-point offset from the parent and are accepted only when the candidate position is clear of nearby particles.
+
+The Canvas draws soft links between nearby same-organism particles. Role-specific colours, radii and internal marks make functional cell types legible; organism-specific outlines and selection halos reveal cluster membership.
+
+## Organisms and genetic lineages
+
+Every world starts with four separated founder clusters. `organismId` and `genomeId` are separate: a cell can acquire a mutated genetic lineage while remaining part of its current organism. A rare reproductive/mutation event can seed a daughter organism with a parent link.
+
+Adhesion, uptake, division threshold, maintenance, signal emission and dispersal are heritable genome traits. Each founder also has a different inherited regulatory bias over the five functional roles. Mutations can carry those biases into descendant lineages.
+
+## Cell-role differentiation
+
+Each cell carries five slowly adapting role-expression channels. Their targets combine inherited biases with local geometry, resource availability, energy, signal and organism size. The strongest expressed channel determines the visible role:
+
+| Role | Observable effect |
+|---|---|
+| Core | Favoured in crowded interiors; stable, lower-motility tissue |
+| Harvester | Increased resource uptake and resource-gradient response |
+| Membrane | Favoured at exposed edges; changes soft-body cohesion |
+| Motor | Adds active motility and stronger gradient-directed movement |
+| Reproductive | Raises the chance of division and carries a greater metabolic cost |
+
+Role expression is inherited by daughter cells, then continues adapting to the daughter cell's own local conditions. It is not a permanent hand-authored cell-type assignment.
+
+## Continuous environmental fields
+
+All resource profiles are analytic continuous functions sampled at particle coordinates:
+
+- **Bloom:** broad sinusoidal resource gradients.
+- **Oasis:** a set of Gaussian nutrient wells; founder clusters are placed near wells.
+- **Tidal:** moving resource bands.
+- **Relay:** an interference-like combination of continuous waves.
+- **Directed mode:** adds a Gaussian nutrient basin as an indirect selection pressure.
+
+Signal is carried locally by particles and decays each tick. The resource gradient is sampled around the particle position and contributes to harvesting and motor responses.
 
 ## Tick pipeline
 
-1. Count occupied genome slots and organism IDs.
-2. Read current cell and field buffers only; compute cell-local neural transitions and division/spore proposals.
-3. Resolve contested daughter sites using deterministic priorities derived from `(seed, tick, parent, target)`.
-4. Apply successful reproduction, inheritance and mutation.
-5. Diffuse/decay resource and signal fields, then add world-dependent sources.
-6. Swap buffers, then reconcile organism connectivity and classify physical fissions.
-7. Update deterministic counters and statistics.
+1. Recount live organisms and begin a deterministic genome-bank tick.
+2. Build the spatial hash from current live particle positions.
+3. Evaluate nearby particle pairs and accumulate soft-body forces, same-organism neighbour coverage and local signal.
+4. Sample continuous resource and gradient fields at every live particle; update role expression, energy, signal and velocity.
+5. Swap state buffers and rebuild the spatial hash for the new positions.
+6. Resolve deterministic division proposals at vacant floating-point positions, applying inherited/mutated genomes and organism identity.
+7. Update population, ancestry, movement and deterministic counters.
 
-This separates reads from writes and removes update-order feedback. The contested-site resolver is deterministic and independent of browser frame timing.
+Cell reproduction has both an energy threshold and a per-cell recovery interval after a successful division. This limits exponential colony filling while retaining births and deaths over long experiments.
 
-## Genome
+## Determinism and replay
 
-A genome contains a small trait vector plus a 6-input / 4-hidden / 3-output neural network. Inputs describe the cell's energy, local nutrient, internal chemical state, local signal, and same-organism neighbor density. Outputs alter two internal chemical channels and signal secretion. Neural weights and traits are inherited and mutated on division.
+Simulation decisions use a seeded PRNG during world creation or integer hashes derived from `(seed, tick, particle, event)` during ticks. The renderer does not modify particle state. State hashes include live positions, velocities, energy, signal, organism/genome IDs, role expression, role identity, division cooldowns, inherited traits and weights.
 
-The network is not an action selector. It does not choose from `move/build/attack` actions. It changes the local transition dynamics of its cell.
+Version-3 replay recipes store the seed, continuous domain size, environment profile, mutation settings, starting mode, exact mode-change ticks, final tick and expected state hash. Import reconstructs the run and verifies the final hash. Older v1/v2 grid replay recipes are intentionally not compatible with this particle engine.
 
-## World genome
+## Interface
 
-The world genome is generated from a seed and a selectable environmental family. It controls neighborhood topology, boundary behavior, diffusion, decay, replenishment, resource distribution, signal coupling, signal sensitivity, and crowding cost. The first families are deliberately few and measurable; later work can introduce new field equations and graph/continuous substrates without rewriting the UI or experiment harness.
+`src/main.js` renders the particle world and owns only presentation state. The English/Russian dictionaries cover static labels, dynamic state, inspector text, tooltips, titles and accessibility labels. The language selector persists its choice when browser storage is available.
 
-## Modes
-
-- **Natural:** resources follow the selected world's natural source law.
-- **Directed:** a target basin changes the resource field, making colonization of that region an indirect selectable advantage. It is an experiment condition, not a scripted objective for individual cells.
-
-## Determinism
-
-Simulation randomness comes only from the seeded PRNG or integer hash functions. Cell updates are synchronous. All conflict resolution is stable. UI rendering and wall-clock timing never affect world state. The state hash is intended for regression checks and reproducible experiments.
-
-
-## Experiment replay
-
-An exported v2 replay recipe stores the seed, profile, dimensions, mutation/crowding settings, initial mode, ordered mode changes (at exact ticks), final tick, and expected state hash. It is intentionally versioned; v1 recipes predate organism identity and are not compatible. Import reconstructs the world from its initial configuration, applies mode changes at their recorded ticks, runs in yielding batches, and compares the resulting hash. It stores a reproducible procedure, not a byte-for-byte memory dump.
-
-## Visualization
-
-The main Canvas renders each cell as a circle. Adjacent cells with the same organism ID receive a shared hue and subtle tissue links; membrane, core and high-energy budding cells receive different lightness. Other views show nutrient, signal, chemistry and energy fields. These are read-only projections of the same simulation state. Rendering does not write into simulation buffers.
+The old lattice implementation in `src/core/world.js` is retained only to run historical v0.2 regression tests; it is not imported by the browser app.

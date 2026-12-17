@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#101613">
-  <title>XENOS — artificial life laboratory</title>
+  <title>XENOS — Particle Life Laboratory</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/src/ui/styles.css">
 </head>
@@ -12,114 +12,129 @@
   <header class="topbar">
     <a class="brand" href="#" aria-label="XENOS home">
       <span class="brand-mark"><i></i><i></i><i></i><i></i></span>
-      <span><strong>XENOS</strong><small>ARTIFICIAL LIFE</small></span>
+      <span><strong>XENOS</strong><small data-i18n="brandSub">PARTICLE LIFE LAB</small></span>
     </a>
     <div class="topbar-meta">
-      <span class="meta-item">Seed <strong id="seedBadge">424242</strong></span>
+      <span class="meta-item"><span data-i18n="seedLabel">Seed</span> <strong id="seedBadge">424242</strong></span>
       <span class="meta-divider"></span>
-      <span class="core-chip"><i></i> 2D CELLULAR MODEL</span>
+      <span class="core-chip"><i></i><span data-i18n="engineLabel">CONTINUOUS SPACE ENGINE</span></span>
     </div>
-    <div class="topbar-state"><span class="status-pulse"></span><span id="runState">RUNNING</span></div>
+    <div class="topbar-actions">
+      <label class="language-label" for="languageSelector" data-i18n="languageLabel">Language</label>
+      <select id="languageSelector" class="language-select" data-i18n-aria="languageLabel" aria-label="Language">
+        <option value="en">English</option>
+        <option value="ru">Русский</option>
+      </select>
+      <div class="topbar-state"><span class="status-pulse"></span><span id="runState" data-i18n="running">RUNNING</span></div>
+    </div>
   </header>
 
   <div class="app-shell">
     <aside class="sidebar">
       <section class="side-section">
-        <div class="section-heading"><span class="section-index">01</span><h2>World</h2></div>
-        <label class="field-label" for="profile">Environment</label>
+        <div class="section-heading"><span class="section-index">01</span><h2 data-i18n="worldSection">World</h2></div>
+        <label class="field-label" for="profile" data-i18n="environment">Environment</label>
         <select id="profile" class="control select-control">
-          <option value="BLOOM">Bloom — open field</option>
-          <option value="OASIS">Oasis — resource islands</option>
-          <option value="TIDAL">Tidal — pulsing flow</option>
-          <option value="RELAY">Relay — signal feedback</option>
+          <option value="BLOOM" data-i18n="profileBloom">Bloom — open field</option>
+          <option value="OASIS" data-i18n="profileOasis">Oasis — resource pockets</option>
+          <option value="TIDAL" data-i18n="profileTidal">Tidal — moving bands</option>
+          <option value="RELAY" data-i18n="profileRelay">Relay — signal landscape</option>
         </select>
-        <p id="profileDescription" class="field-hint">Мягкая диффузия · равномерное питание</p>
+        <p id="profileDescription" class="field-hint"></p>
 
-        <label class="field-label spaced" for="gridSize">Resolution</label>
-        <select id="gridSize" class="control select-control">
-          <option value="80x56">Compact · 80 × 56</option>
-          <option value="112x80" selected>Standard · 112 × 80</option>
-          <option value="128x96">Dense · 128 × 96</option>
+        <label class="field-label spaced" for="worldScale" data-i18n="spaceSize">Space size</label>
+        <select id="worldScale" class="control select-control">
+          <option value="780x520" data-i18n="spaceCompact">Compact · 780 × 520</option>
+          <option value="1040x700" selected data-i18n="spaceStandard">Standard · 1040 × 700</option>
+          <option value="1320x900" data-i18n="spaceWide">Wide · 1320 × 900</option>
         </select>
+        <p class="field-hint" data-i18n="spaceHint">Particles move freely; the spatial hash is only a neighbour-search accelerator.</p>
 
-        <label class="field-label spaced" for="seed">World seed</label>
+        <label class="field-label spaced" for="seed" data-i18n="worldSeed">World seed</label>
         <div class="seed-row">
           <input id="seed" class="control seed-input" value="424242" spellcheck="false" autocomplete="off">
-          <button id="randomSeed" class="icon-button" title="Random seed" aria-label="Random seed">↻</button>
+          <button id="randomSeed" class="icon-button" data-i18n-title="randomSeed" data-i18n-aria="randomSeed" title="Random seed" aria-label="Random seed">↻</button>
         </div>
-        <button id="generate" class="primary-button">Generate world <span>↗</span></button>
+        <button id="generate" class="primary-button"><span data-i18n="generateWorld">Generate world</span><span>↗</span></button>
       </section>
 
       <section class="side-section">
-        <div class="section-heading"><span class="section-index">02</span><h2>Selection pressure</h2></div>
-        <div class="mode-switch" role="group" aria-label="Evolution mode">
-          <button class="mode-option active" data-mode="natural">Natural</button>
-          <button class="mode-option" data-mode="directed">Directed</button>
+        <div class="section-heading"><span class="section-index">02</span><h2 data-i18n="selectionPressure">Selection pressure</h2></div>
+        <div class="mode-switch" role="group" data-i18n-aria="evolutionMode" aria-label="Evolution mode">
+          <button class="mode-option active" data-mode="natural" data-i18n="naturalMode">Natural</button>
+          <button class="mode-option" data-mode="directed" data-i18n="directedMode">Directed</button>
         </div>
-        <p id="modeDescription" class="field-hint">Нет внешней цели. Ресурсы распределены по законам мира.</p>
+        <p id="modeDescription" class="field-hint"></p>
       </section>
 
       <section class="side-section world-genome-section">
-        <div class="section-heading"><span class="section-index">03</span><h2>World genome</h2></div>
-        <div class="genome-row"><span>Topology</span><strong id="topologyValue">Torus</strong></div>
-        <div class="genome-row"><span>Neighborhood</span><strong id="neighborhoodValue">Moore · 8</strong></div>
-        <div class="genome-row"><span>Nutrient diffusion</span><strong id="diffusionValue">0.15</strong></div>
-        <div class="genome-row"><span>Regeneration</span><strong id="regenValue">0.0040</strong></div>
-        <div class="genome-row"><span>Crowding cost</span><strong id="crowdingValue">0.035</strong></div>
-        <div class="genome-row"><span>Signal sensitivity</span><strong id="signalSensitivityValue">24.0</strong></div>
-        <div class="genome-row"><span>Mutation rate</span><strong id="mutationValue">1.8%</strong></div>
+        <div class="section-heading"><span class="section-index">03</span><h2 data-i18n="worldPhysics">World physics</h2></div>
+        <div class="genome-row"><span data-i18n="topology">Topology</span><strong id="topologyValue">Continuous torus</strong></div>
+        <div class="genome-row"><span data-i18n="interactions">Interactions</span><strong id="neighborhoodValue">Radius-based</strong></div>
+        <div class="genome-row"><span data-i18n="cohesion">Cohesion</span><strong id="diffusionValue">—</strong></div>
+        <div class="genome-row"><span data-i18n="friction">Friction</span><strong id="regenValue">—</strong></div>
+        <div class="genome-row"><span data-i18n="mutation">Mutation rate</span><strong id="mutationValue">—</strong></div>
       </section>
 
       <div class="sidebar-footer">
-        <div class="footer-line"><span>DETERMINISTIC REPLAY</span><i></i></div>
-        <span class="version-label">XENOS 0.2 · ORGANISM MORPHOGENESIS</span>
+        <div class="footer-line"><span data-i18n="deterministicReplay">DETERMINISTIC REPLAY</span><i></i></div>
+        <span class="version-label" data-i18n="versionLabel">XENOS 0.3 · CONTINUOUS PARTICLE PHYSICS</span>
       </div>
     </aside>
 
     <main class="main-panel">
       <section class="page-heading">
         <div>
-          <div class="eyebrow">ARTIFICIAL LIFE / EXPERIMENT 001</div>
-          <h1 id="worldTitle">Bloom <span>World</span></h1>
-          <p id="worldSubtitle">От одиночной протоклетки к многоклеточному телу.</p>
+          <div class="eyebrow" data-i18n="eyebrow">ARTIFICIAL LIFE / PARTICLE EXPERIMENT</div>
+          <h1 id="worldTitle">Bloom <span data-i18n="worldSuffix">World</span></h1>
+          <p id="worldSubtitle"></p>
         </div>
-        <div class="tick-display"><span>SIMULATION TIME</span><strong id="tickValue">000000</strong><small>ticks</small></div>
+        <div class="tick-display"><span data-i18n="simulationTime">SIMULATION TIME</span><strong id="tickValue">000000</strong><small data-i18n="ticks">ticks</small></div>
       </section>
 
-      <section class="metrics-strip" aria-label="Population metrics">
-        <div class="metric"><span>Living cells</span><strong id="populationValue">—</strong><small id="populationFoot">0% occupied</small></div>
-        <div class="metric"><span>Organisms</span><strong id="lineageValue">—</strong><small id="generationFoot">multicellular bodies</small></div>
-        <div class="metric"><span>Mean energy</span><strong id="energyValue">—</strong><small>per cell</small></div>
-        <div class="metric"><span>New organisms</span><strong id="birthValue">—</strong><small id="deathFoot">spore births</small></div>
+      <section class="metrics-strip" data-i18n-aria="populationMetrics" aria-label="Population metrics">
+        <div class="metric"><span data-i18n="livingCells">Living cells</span><strong id="populationValue">—</strong><small id="populationFoot" data-i18n="particlesInSpace">particles in continuous space</small></div>
+        <div class="metric"><span data-i18n="organisms">Organisms</span><strong id="lineageValue">—</strong><small id="generationFoot" data-i18n="independentClusters">independent clusters</small></div>
+        <div class="metric"><span data-i18n="meanEnergy">Mean energy</span><strong id="energyValue">—</strong><small data-i18n="perCell">per cell</small></div>
+        <div class="metric"><span data-i18n="cellBirths">Cell births</span><strong id="birthValue">—</strong><small id="deathFoot" data-i18n="cellDeaths">cell deaths</small></div>
       </section>
 
       <section class="simulation-card">
         <div class="simulation-header">
-          <div class="simulation-title"><div><h2>Living field</h2><span id="gridDimensions">112 × 80 CELLS</span></div><p>Each circle is a cell. Colour identifies its organism.</p></div>
-          <div class="view-toolbar" role="group" aria-label="Field visualization">
-            <button class="view-option active" data-view="life">Organisms</button>
-            <button class="view-option" data-view="nutrient">Nutrients</button>
-            <button class="view-option" data-view="signal">Signals</button>
-            <button class="view-option" data-view="chemistry">Chemistry</button>
-            <button class="view-option" data-view="energy">Energy</button>
+          <div class="simulation-title">
+            <div><h2 data-i18n="livingSpace">Living space</h2><span id="worldDimensions">1040 × 700</span></div>
+            <p data-i18n="livingSpaceHint">Free-moving cells interact continuously. Colour shows cell role; the outline marks organism identity.</p>
+          </div>
+          <div class="view-toolbar" role="group" data-i18n-aria="visualizationLabel" aria-label="Particle visualization">
+            <button class="view-option active" data-view="cells" data-i18n="cellsView">Cells</button>
+            <button class="view-option" data-view="nutrient" data-i18n="nutrientsView">Nutrients</button>
+            <button class="view-option" data-view="signal" data-i18n="signalsView">Signals</button>
+            <button class="view-option" data-view="energy" data-i18n="energyView">Energy</button>
           </div>
         </div>
         <div class="canvas-stage" id="canvasStage">
-          <canvas id="worldCanvas" width="672" height="480" aria-label="Circular cells grouped into organisms"></canvas>
-          <div class="canvas-overlay" id="canvasOverlay"><span>NO LIVING CELLS</span></div>
-          <div class="canvas-corner top-left">XENOS / CELL VIEW</div>
-          <div class="canvas-corner bottom-right" id="gridLabel">112 × 80</div>
+          <canvas id="worldCanvas" width="1480" height="1000" data-i18n-aria="canvasLabel" aria-label="Continuous particle-life simulation"></canvas>
+          <div class="canvas-overlay" id="canvasOverlay"><span data-i18n="noLivingCells">NO LIVING CELLS</span></div>
+          <div class="canvas-corner top-left" data-i18n="particleField">XENOS / PARTICLE FIELD</div>
+          <div class="canvas-corner bottom-right" id="gridLabel">1040 × 700 · CONTINUOUS</div>
+        </div>
+        <div class="role-legend" id="roleLegend" data-i18n-aria="cellRoles" aria-label="Cell roles">
+          <span class="role-key"><i class="role-dot core"></i><span data-i18n="roleCore">Core</span></span>
+          <span class="role-key"><i class="role-dot harvester"></i><span data-i18n="roleHarvester">Harvester</span></span>
+          <span class="role-key"><i class="role-dot membrane"></i><span data-i18n="roleMembrane">Membrane</span></span>
+          <span class="role-key"><i class="role-dot motor"></i><span data-i18n="roleMotor">Motor</span></span>
+          <span class="role-key"><i class="role-dot reproductive"></i><span data-i18n="roleReproductive">Reproductive</span></span>
         </div>
         <div class="simulation-controls">
           <div class="playback-controls">
-            <button id="playPause" class="play-button"><span id="playIcon">Ⅱ</span><span id="playLabel">Pause</span></button>
-            <button id="stepOnce" class="control-button">Step once <span>→</span></button>
-            <button id="resetWorld" class="control-button icon-control" title="Restart world">↺</button>
+            <button id="playPause" class="play-button"><span id="playIcon">Ⅱ</span><span id="playLabel" data-i18n="pause">Pause</span></button>
+            <button id="stepOnce" class="control-button"><span data-i18n="stepOnce">Step once</span> <span>→</span></button>
+            <button id="resetWorld" class="control-button icon-control" data-i18n-title="restartWorld" data-i18n-aria="restartWorld" title="Restart world" aria-label="Restart world">↺</button>
           </div>
-          <div class="speed-control"><label for="speed">SPEED</label><input id="speed" type="range" min="1" max="12" value="2"><strong id="speedValue">2×</strong></div>
+          <div class="speed-control"><label for="speed" data-i18n="speed">SPEED</label><input id="speed" type="range" min="1" max="10" value="2"><strong id="speedValue">2×</strong></div>
           <div class="export-controls">
-            <button id="importRecipe" class="text-button">Replay ↑</button>
-            <button id="exportRecipe" class="text-button">Export ↓</button>
+            <button id="importRecipe" class="text-button" data-i18n="replayButton">Replay ↑</button>
+            <button id="exportRecipe" class="text-button" data-i18n="exportButton">Export ↓</button>
             <input id="recipeFile" type="file" accept=".json,application/json" hidden>
           </div>
         </div>
@@ -127,46 +142,50 @@
 
       <section class="lower-grid">
         <div class="lower-panel evolution-panel">
-          <div class="lower-heading"><div><h2>Population history</h2><p>Living cells through time</p></div><span class="live-label">LIVE</span></div>
+          <div class="lower-heading"><div><h2 data-i18n="populationHistory">Population history</h2><p data-i18n="livingCellsOverTime">Living cells through time</p></div><span class="live-label" data-i18n="live">LIVE</span></div>
           <canvas id="populationChart" width="600" height="104"></canvas>
-          <div class="chart-legend"><span><i></i> living cells</span><small id="chartRange">last 120 samples</small></div>
+          <div class="chart-legend"><span><i></i><span data-i18n="cellPopulation">cell population</span></span><small data-i18n="lastSamples">last 120 samples</small></div>
         </div>
         <div class="lower-panel ecology-panel">
-          <div class="lower-heading"><div><h2>Organism ecology</h2><p>Emergent multicellular structure</p></div></div>
+          <div class="lower-heading"><div><h2 data-i18n="cellSpecialization">Cell specialization</h2><p data-i18n="roleExpressionHint">Visible roles emerge from inherited regulatory biases and local conditions</p></div></div>
+          <div class="role-counts" id="roleCounts">
+            <div><span data-i18n="roleCore">Core</span><strong id="coreCount">—</strong></div>
+            <div><span data-i18n="roleHarvester">Harvester</span><strong id="harvesterCount">—</strong></div>
+            <div><span data-i18n="roleMembrane">Membrane</span><strong id="membraneCount">—</strong></div>
+            <div><span data-i18n="roleMotor">Motor</span><strong id="motorCount">—</strong></div>
+            <div><span data-i18n="roleReproductive">Reproductive</span><strong id="reproductiveCount">—</strong></div>
+          </div>
           <div class="ecology-stats">
-            <div><span>Organisms alive</span><strong id="organismCountValue">—</strong></div>
-            <div><span>Multicellular</span><strong id="multicellularValue">—</strong></div>
-            <div><span>Largest body</span><strong id="largestOrganismValue">—</strong></div>
-            <div><span>New spores</span><strong id="organismBirthsValue">—</strong></div>
-            <div><span>Detached fragments</span><strong id="organismFissionsValue">—</strong></div>
+            <div><span data-i18n="organisms">Organisms</span><strong id="organismCountValue">—</strong></div>
+            <div><span data-i18n="multicellularLabel">Multicellular</span><strong id="multicellularValue">—</strong></div>
+            <div><span data-i18n="largestOrganism">Largest organism</span><strong id="largestOrganismValue">—</strong></div>
+            <div><span data-i18n="newOrganisms">New organisms</span><strong id="organismBirthsValue">—</strong></div>
+            <div><span data-i18n="averageSpeed">Average speed</span><strong id="movementValue">—</strong></div>
+            <div><span data-i18n="resourceAtCells">Mean resources</span><strong id="nutrientValue">—</strong></div>
           </div>
-          <div class="field-readings">
-            <div class="field-reading"><div><span>Nutrient field</span><strong id="nutrientValue">—</strong></div><i><b id="nutrientBar"></b></i></div>
-            <div class="field-reading"><div><span>Signal field</span><strong id="signalValue">—</strong></div><i><b id="signalBar"></b></i></div>
-          </div>
-          <div class="field-note" id="fieldNote">Cell fields update synchronously each tick.</div>
+          <div class="field-note" id="fieldNote" data-i18n="fieldsNote">Fields are continuous functions sampled at particle positions.</div>
         </div>
       </section>
-      <footer class="main-footer"><span>ONE SEED · ONE REPRODUCIBLE HISTORY</span><span>MODEL STATE IS INDEPENDENT OF RENDERING</span></footer>
+      <footer class="main-footer"><span data-i18n="deterministicLine">ONE SEED · ONE REPRODUCIBLE HISTORY</span><span data-i18n="continuousLine">FLOATING-POINT POSITIONS · NO CELL LATTICE</span></footer>
     </main>
 
     <aside class="inspector-panel">
-      <div class="inspector-header"><div><span class="inspector-kicker">INSPECTOR</span><h2>Selected cell</h2></div><span class="inspector-coordinate" id="cellPosition">—</span></div>
-      <section class="inspect-section"><div class="cell-inspector" id="cellInspector"><div class="empty-inspector"><span class="empty-mark">＋</span><strong>Select a cell</strong><p>Click a circle in the living field to inspect its organism, cell role and inherited program.</p></div></div></section>
+      <div class="inspector-header"><div><span class="inspector-kicker" data-i18n="inspector">INSPECTOR</span><h2 data-i18n="selectedCell">Selected cell</h2></div><span class="inspector-coordinate" id="cellPosition">—</span></div>
+      <section class="inspect-section"><div class="cell-inspector" id="cellInspector"><div class="empty-inspector"><span class="empty-mark">＋</span><strong data-i18n="selectCell">Select a cell</strong><p data-i18n="selectCellHint">Click any particle to inspect its role, organism and inherited genome.</p></div></div></section>
       <section class="inspect-section summary-section">
-        <h3>Experiment summary</h3>
-        <div class="summary-line"><span>Max. generation</span><strong id="maxGeneration">—</strong></div>
-        <div class="summary-line"><span>Cell divisions</span><strong id="totalBirths">—</strong></div>
-        <div class="summary-line"><span>Cell deaths</span><strong id="totalDeaths">—</strong></div>
-        <div class="summary-line"><span>Grid occupancy</span><strong id="densityValue">—</strong></div>
+        <h3 data-i18n="experimentSummary">Experiment summary</h3>
+        <div class="summary-line"><span data-i18n="generation">Max. generation</span><strong id="maxGeneration">—</strong></div>
+        <div class="summary-line"><span data-i18n="cellDivisions">Cell divisions</span><strong id="totalBirths">—</strong></div>
+        <div class="summary-line"><span data-i18n="cellDeathsLabel">Cell deaths</span><strong id="totalDeaths">—</strong></div>
+        <div class="summary-line"><span data-i18n="sporeBirths">Spore births</span><strong id="sporeBirthsValue">—</strong></div>
       </section>
       <section class="inspect-section mechanics-section">
-        <h3>How bodies emerge</h3>
-        <div class="mechanic"><b>01</b><div><strong>Clonal growth</strong><p>Daughter cells inherit the organism identity and expand into vacant neighboring sites.</p></div></div>
-        <div class="mechanic"><b>02</b><div><strong>Differentiation</strong><p>Surface cells access more nutrients; inner cells pay lower maintenance costs.</p></div></div>
-        <div class="mechanic"><b>03</b><div><strong>Dispersal</strong><p>Mature surface cells can release a detached spore that founds a new organism.</p></div></div>
+        <h3 data-i18n="howOrganismsForm">How organisms form</h3>
+        <div class="mechanic"><b>01</b><div><strong data-i18n="softBody">Soft-body physics</strong><p data-i18n="softBodyHint">Cells repel at short range and adhere at a preferred distance.</p></div></div>
+        <div class="mechanic"><b>02</b><div><strong data-i18n="cellRoles">Cell roles</strong><p data-i18n="cellRolesHint">Heritable regulatory biases combine with nutrient gradients and local signals.</p></div></div>
+        <div class="mechanic"><b>03</b><div><strong data-i18n="growthAndDispersal">Growth and dispersal</strong><p data-i18n="growthAndDispersalHint">Cells divide into free space; reproductive cells can found daughter organisms.</p></div></div>
       </section>
-      <div class="inspector-footer"><span class="status-pulse"></span> DETERMINISTIC CORE</div>
+      <div class="inspector-footer"><span class="status-pulse"></span><span data-i18n="deterministicParticleCore">DETERMINISTIC PARTICLE CORE</span></div>
     </aside>
   </div>
   <script type="module" src="/src/main.js"></script>

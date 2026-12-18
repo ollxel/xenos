@@ -3,12 +3,12 @@ import { createRng } from './rng.js';
 // Every cell carries the same kind of small regulatory circuit. Its inputs are
 // local conditions and neighbour composition; its outputs continuously change
 // phenotype expression, chemistry, motility and adhesion. There are no role IDs.
-export const INPUTS = 17;
+export const INPUTS = 20;
 export const HIDDEN = 8;
-export const OUTPUTS = 15;
+export const OUTPUTS = 16;
 export const WEIGHT_COUNT = (INPUTS + 1) * HIDDEN + (HIDDEN + 1) * OUTPUTS;
 export const MAX_GENOMES = 256;
-export const TRAIT_COUNT = 17;
+export const TRAIT_COUNT = 18;
 export const PHENOTYPE_COUNT = 5;
 export const INTERACTION_COUNT = PHENOTYPE_COUNT * PHENOTYPE_COUNT;
 export const PHENOTYPE_NAMES = Object.freeze(['A', 'B', 'C', 'D', 'E']);
@@ -31,12 +31,13 @@ export const TRAIT = Object.freeze({
   EMISSION: 4, ADHESION: 5, DISPERSAL: 6,
   RESPIRATION: 7, STORAGE: 8, PHOTOPIGMENT: 9, LUMINESCENCE: 10,
   PREDATION: 11, MEMBRANE: 12, FLAGELLA: 13, THERMAL_OPTIMUM: 14,
-  THERMAL_TOLERANCE: 15, SIGNAL_RESPONSE: 16,
+  THERMAL_TOLERANCE: 15, SIGNAL_RESPONSE: 16, JUNCTION: 17,
 });
 
 export const HUNT_OUTPUT = 12;
 export const STRESS_OUTPUT = 13;
 export const SIGNAL_OUTPUT = 14;
+export const JUNCTION_OUTPUT = 15;
 
 export class GenomeBank {
   constructor(seed) {
@@ -72,7 +73,11 @@ export class GenomeBank {
     this.traits[t + TRAIT.LUMINESCENCE] = rng() * 0.72;
     // These are continuous strategies, not predefined predator/herbivore
     // classes. Selection acts on their trade-offs after random founder spread.
-    this.traits[t + TRAIT.PREDATION] = 0.02 + rng() * 0.82;
+    // Stratified founder prior: the initial pool spans a broad continuous
+    // spectrum so every world can discover hunting and non-hunting strategies,
+    // without assigning a fixed predator class or a cell job.
+    const predationQuantile = id < PHENOTYPE_COUNT ? (id + rng()) / PHENOTYPE_COUNT : rng();
+    this.traits[t + TRAIT.PREDATION] = 0.02 + Math.pow(predationQuantile, 1.35) * 0.82;
     this.traits[t + TRAIT.MEMBRANE] = 0.18 + rng() * 0.78;
     this.traits[t + TRAIT.FLAGELLA] = 0.04 + rng() * 0.94;
     this.traits[t + TRAIT.THERMAL_OPTIMUM] = 10 + rng() * 28;
@@ -80,6 +85,9 @@ export class GenomeBank {
     // Signed receptor preference: positive cells swim toward this shared
     // extracellular cue; negative cells avoid it. Magnitude sets sensitivity.
     this.traits[t + TRAIT.SIGNAL_RESPONSE] = (rng() * 2 - 1) * 0.9;
+    // Connexin-like capacity. This is a quantitative investment: it only
+    // creates useful tissue links when neighbouring cells also express them.
+    this.traits[t + TRAIT.JUNCTION] = 0.12 + rng() * 0.82;
 
     const interactionBase = id * INTERACTION_COUNT;
     // Each lineage receives an independently permuted, asymmetric response
@@ -131,6 +139,10 @@ export class GenomeBank {
       // Signal concentration is a deliberately strong regulatory input; the
       // signed inherited receptor trait controls direct chemotactic behaviour.
       this.weights[hiddenBase + 4] += (rng() - 0.5) * 3.2;
+      // Mechanical shear and contact density provide tissue context to every
+      // lineage's developmental circuit.
+      this.weights[hiddenBase + 17] += (rng() - 0.5) * 1.8;
+      this.weights[hiddenBase + 18] += (rng() - 0.5) * 2.2;
       // Two heritable inputs carry slowly changing developmental memory.
       this.weights[hiddenBase + 11] += (rng() - 0.5) * 1.8;
       this.weights[hiddenBase + 12] += (rng() - 0.5) * 1.8;
@@ -151,6 +163,20 @@ export class GenomeBank {
       const outputBase = outputLayer + output * (HIDDEN + 1);
       for (let h = 0; h < HIDDEN; h += 1) this.weights[outputBase + h] += (rng() - 0.5) * (output === SIGNAL_OUTPUT ? 1.4 : 0.9);
     }
+    // A dedicated mechanosensitive hidden route controls junction expression.
+    // Sparse routing keeps this one developmental response from silently
+    // becoming a fixed role or overwhelming the other circuit outputs.
+    const tissueHidden = HIDDEN - 1;
+    const tissueHiddenBase = firstLayer + tissueHidden * (INPUTS + 1);
+    this.weights[tissueHiddenBase + 5] = 0.20;
+    this.weights[tissueHiddenBase + 17] = 0.50;
+    this.weights[tissueHiddenBase + 18] = 1.25;
+    this.weights[tissueHiddenBase + 19] = 0.45;
+    this.weights[tissueHiddenBase + INPUTS] = 0.75;
+    const junctionOutputBase = outputLayer + JUNCTION_OUTPUT * (HIDDEN + 1);
+    for (let h = 0; h < HIDDEN; h += 1) this.weights[junctionOutputBase + h] = 0;
+    this.weights[junctionOutputBase + tissueHidden] = 1.65;
+    this.weights[junctionOutputBase + HIDDEN] = -0.08;
 
     this.generation[id] = generation;
     this.parent[id] = parent;
@@ -209,6 +235,7 @@ export class GenomeBank {
               : i === TRAIT.THERMAL_OPTIMUM ? 1.6
                 : i === TRAIT.THERMAL_TOLERANCE ? 0.09
                 : i === TRAIT.SIGNAL_RESPONSE ? 0.16
+                : i === TRAIT.JUNCTION ? 0.10
                   : i >= TRAIT.PREDATION ? 0.12
                     : i >= TRAIT.RESPIRATION ? 0.10 : 0.075;
         this.traits[targetTrait + i] += (rng() * 2 - 1) * sigma;
@@ -229,6 +256,7 @@ export class GenomeBank {
     this.traits[targetTrait + TRAIT.SIGNAL_RESPONSE] = clamp(
       this.traits[targetTrait + TRAIT.SIGNAL_RESPONSE], -1, 1,
     );
+    this.traits[targetTrait + TRAIT.JUNCTION] = clamp(this.traits[targetTrait + TRAIT.JUNCTION], 0, 1);
 
     for (let i = 0; i < WEIGHT_COUNT; i += 1) {
       if (rng() < mutationRate * 2.2) this.weights[targetWeight + i] += (rng() * 2 - 1) * 0.22;
@@ -298,6 +326,7 @@ export class GenomeBank {
         thermalOptimum: this.traits[t + TRAIT.THERMAL_OPTIMUM],
         thermalTolerance: this.traits[t + TRAIT.THERMAL_TOLERANCE],
         signalResponse: this.traits[t + TRAIT.SIGNAL_RESPONSE],
+        gapJunction: this.traits[t + TRAIT.JUNCTION],
       },
       interactions: Array.from({ length: PHENOTYPE_COUNT }, (_, own) => Array.from(this.interactions.subarray(id * INTERACTION_COUNT + own * PHENOTYPE_COUNT, id * INTERACTION_COUNT + (own + 1) * PHENOTYPE_COUNT))),
       sampleWeights: Array.from(this.weights.subarray(w, w + Math.min(12, WEIGHT_COUNT))),

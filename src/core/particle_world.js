@@ -2,7 +2,7 @@ import { createRng, hashCell, mix32, normalizeSeed } from './rng.js';
 import {
   GenomeBank, MAX_GENOMES, TRAIT_COUNT, PHENOTYPE_COUNT, PHENOTYPE_NAMES,
   INPUTS, HIDDEN, OUTPUTS, WEIGHT_COUNT, INTERACTION_COUNT, POLARITY_OUTPUT,
-  TRAIT, HUNT_OUTPUT, STRESS_OUTPUT, SIGNAL_OUTPUT,
+  TRAIT, HUNT_OUTPUT, STRESS_OUTPUT, SIGNAL_OUTPUT, JUNCTION_OUTPUT,
 } from './genetics.js';
 
 export const PARTICLE_PHENOTYPES = PHENOTYPE_NAMES;
@@ -12,15 +12,18 @@ export const MAX_PARTICLES = 12000;
 
 const CELL_RADIUS = 4.5;
 const CONTACT_DIAMETER = CELL_RADIUS * 2;
-const MAX_PARTICLE_SPEED = 2.8;
+const MAX_PARTICLE_SPEED = 2.0;
 const REPULSION_RADIUS = 9.5;
 const INTERACTION_RADIUS = 30;
+const MECHANICAL_RADIUS = 18;
 // Reuse the complete force-neighbour list for contact projection. A narrower
 // one-tick lookahead missed pairs pushed together by crowded contact chains.
 const COLLISION_LOOKAHEAD = INTERACTION_RADIUS;
 const COLLISION_LOOKAHEAD_SQ = COLLISION_LOOKAHEAD * COLLISION_LOOKAHEAD;
 const CLUSTER_LINK_DISTANCE = 10.2; // near-contact adhesion graph; prevents loose crowd percolation
 const PREDATION_RADIUS = 14;
+const JUNCTION_RADIUS = 16.5;
+const TISSUE_REST_DISTANCE = CONTACT_DIAMETER + 0.22;
 const HUNTER_DISPLAY_THRESHOLD = 0.45;
 const WOUND_DISPLAY_THRESHOLD = 0.05;
 const SOIL_COLS = 64;
@@ -46,7 +49,7 @@ export const PARTICLE_PROFILES = Object.freeze({
 });
 
 /**
- * XENOS 0.12 — resource-limited soil ecology, temperature adaptation, predation and contact PBD.
+ * XENOS 0.14 — tissue mechanics, homeostatic motility and contact energy sharing.
  *
  * The genome does not assign a cell role or permanent species. It encodes a
  * local regulatory circuit and quantitative ecological traits. Resource
@@ -79,6 +82,11 @@ export class ParticleWorld {
     this.totalEnergyHarvested = 0;
     this.totalPredationKills = 0;
     this.totalPredationEnergy = 0;
+    this.totalEnergyTransferred = 0;
+    this.lastEnergyShared = 0;
+    this.totalMotilityEnergySpent = 0;
+    this.lastMotilityEnergySpent = 0;
+    this.tissueLinks = 0;
     this.nearbyPairs = 0;
     this.clusterCount = 0;
     this.multicellularCount = 0;
@@ -113,6 +121,17 @@ export class ParticleWorld {
     this.memoryA = new Float32Array(this.capacity); this.nextMemoryA = new Float32Array(this.capacity);
     this.memoryB = new Float32Array(this.capacity); this.nextMemoryB = new Float32Array(this.capacity);
     this.adhesionState = new Float32Array(this.capacity); this.nextAdhesionState = new Float32Array(this.capacity);
+    this.junctionState = new Float32Array(this.capacity); this.nextJunctionState = new Float32Array(this.capacity);
+    this.lastEnergyTransfer = new Float32Array(this.capacity);
+    this.lastMotilityCost = new Float32Array(this.capacity);
+    this.tissueStrength = new Float32Array(this.capacity);
+    this.motilityScale = new Float32Array(this.capacity);
+    this.neighborShear = new Float32Array(this.capacity);
+    this.contactCount = new Uint8Array(this.capacity);
+    this.energyTransferOut = new Float32Array(this.capacity);
+    this.energyTransferIn = new Float32Array(this.capacity);
+    this.energyTransferOutScale = new Float32Array(this.capacity);
+    this.energyTransferInScale = new Float32Array(this.capacity);
     this.polarity = new Float32Array(this.capacity); this.nextPolarity = new Float32Array(this.capacity);
 
     this.genomeId = new Int16Array(this.capacity); this.genomeId.fill(-1);
@@ -147,6 +166,12 @@ export class ParticleWorld {
     this.temperatureField = new Float32Array(SOIL_COUNT);
     this.lightField = new Float32Array(SOIL_COUNT);
     this.soilDrain = new Float32Array(SOIL_COUNT);
+    // Slow extracellular matrix is a true environmental field: cells deposit it
+    // when junctions are integrated; it diffuses locally and decays gradually.
+    this.matrixField = new Float32Array(SOIL_COUNT);
+    this.nextMatrixField = new Float32Array(SOIL_COUNT);
+    this.matrixDeposit = new Float32Array(SOIL_COUNT);
+    this.matrixAtCell = new Float32Array(this.capacity);
     this.divisionCandidates = new Int32Array(this.capacity);
     this.divisionCount = 0;
 
@@ -166,6 +191,7 @@ export class ParticleWorld {
     this.pairCapacity = this.capacity * 64;
     this.pairA = new Int32Array(this.pairCapacity);
     this.pairB = new Int32Array(this.pairCapacity);
+    this.pairTransfer = new Float32Array(this.pairCapacity);
     this.pairCount = 0;
     this.pairOverflow = false;
 
@@ -201,7 +227,9 @@ export class ParticleWorld {
       profile: this.profileKey,
       law: this.profile.law,
       regeneration: this.profile.regeneration * (0.9 + this.rngWorld() * 0.2),
-      friction: 0.92 + this.rngWorld() * 0.03,
+      // Momentum should decay quickly unless cells keep paying for propulsion.
+      // A low drag coefficient was the missing half of the old "free motor".
+      friction: 0.91 + this.rngWorld() * 0.025,
       signalDecay: 0.90 + this.rngWorld() * 0.07,
       interactionStrength: 0.095 + this.rngWorld() * 0.035,
       mutationRate: this.mutationRate,
@@ -264,6 +292,7 @@ export class ParticleWorld {
     this.temperatureAtCell[i] = this._sampleGrid(this.temperatureField, this.x[i], this.y[i]);
     this.lightAtCell[i] = this._sampleGrid(this.lightField, this.x[i], this.y[i]);
     this.moistureAtCell[i] = this._sampleGrid(this.soilMoisture, this.x[i], this.y[i]);
+    this.matrixAtCell[i] = this._sampleGrid(this.matrixField, this.x[i], this.y[i]);
     this.signal[i] = parentIndex >= 0 ? this.signal[parentIndex] * 0.45 : 0.04;
     this.chemA[i] = parentIndex >= 0 ? this.chemA[parentIndex] * 0.9 : 0.48 + this.rng() * 0.08;
     this.chemB[i] = parentIndex >= 0 ? this.chemB[parentIndex] * 0.9 : 0.42 + this.rng() * 0.08;
@@ -274,6 +303,12 @@ export class ParticleWorld {
       ? clamp(this.memoryB[parentIndex] * 0.94 + (this.rng() - 0.5) * 0.025, 0, 1)
       : 0.48 + (this.rng() - 0.5) * 0.08;
     this.adhesionState[i] = parentIndex >= 0 ? this.adhesionState[parentIndex] : 0.5;
+    this.junctionState[i] = parentIndex >= 0 ? this.junctionState[parentIndex] * 0.58 : 0.30 + this.rng() * 0.20;
+    this.nextJunctionState[i] = this.junctionState[i];
+    this.lastEnergyTransfer[i] = 0;
+    this.lastMotilityCost[i] = 0;
+    this.tissueStrength[i] = 0;
+    this.motilityScale[i] = 1;
     this.polarity[i] = parentIndex >= 0 ? this.polarity[parentIndex] : (this.rng() - 0.5) * 0.12;
     this.genomeId[i] = genomeId;
     this.alive[i] = 1;
@@ -466,6 +501,9 @@ export class ParticleWorld {
     const capacity = this.soilCapacity;
     const moisture = this.soilMoisture;
     const drain = this.soilDrain;
+    const matrix = this.matrixField;
+    const nextMatrix = this.nextMatrixField;
+    const matrixDeposit = this.matrixDeposit;
     for (let row = 0; row < rows; row += 1) {
       const rowUp = (row > 0 ? row - 1 : rows - 1) * cols;
       const rowDown = (row + 1 < rows ? row + 1 : 0) * cols;
@@ -481,11 +519,19 @@ export class ParticleWorld {
         const regeneration = (capacity[index] - current)
           * (0.00065 + moisture[index] * 0.0009) * this.worldGenome.regeneration;
         next[index] = clamp(current - drain[index] + diffusion + regeneration, 0.015, capacity[index]);
+        const matrixCurrent = matrix[index];
+        const matrixMean = (matrix[rowUp + col] + matrix[rowDown + col]
+          + matrix[rowBase + left] + matrix[rowBase + right]) * 0.25;
+        nextMatrix[index] = clamp(matrixCurrent - matrixCurrent * 0.0022
+          + (matrixMean - matrixCurrent) * 0.014 + matrixDeposit[index], 0, 1.5);
       }
     }
     this.soilResource = next;
     this.nextSoilResource = resource;
     this.soilDrain.fill(0);
+    this.matrixField = nextMatrix;
+    this.nextMatrixField = matrix;
+    this.matrixDeposit.fill(0);
   }
 
   _bucketIndex(x, y) {
@@ -682,6 +728,70 @@ export class ParticleWorld {
     return this.bank.mutate(parentGenome, rng, this.mutationRate);
   }
 
+  _shareTissueEnergy(count = this.count) {
+    // Two-pass conservative exchange over the exact pair list from the force
+    // broad phase. First compute every potential transfer from the same frozen
+    // energy state, then scale each donor/receiver to respect ATP floors/caps.
+    const out = this.energyTransferOut;
+    const incoming = this.energyTransferIn;
+    const outScale = this.energyTransferOutScale;
+    const inScale = this.energyTransferInScale;
+    out.fill(0, 0, count);
+    incoming.fill(0, 0, count);
+    outScale.fill(1, 0, count);
+    inScale.fill(1, 0, count);
+    this.lastEnergyShared = 0;
+    this.tissueLinks = 0;
+    const traits = this.bank.traits;
+    const junction = this.junctionState;
+    const adhesion = this.adhesionState;
+    for (let k = 0; k < this.pairCount; k += 1) {
+      const i = this.pairA[k];
+      const j = this.pairB[k];
+      if (!this.alive[i] || !this.alive[j]) { this.pairTransfer[k] = 0; continue; }
+      const dx = deltaWrapped(this.x[j] - this.x[i], this.width);
+      const dy = deltaWrapped(this.y[j] - this.y[i], this.height);
+      const distance = Math.hypot(dx, dy);
+      if (distance > JUNCTION_RADIUS) { this.pairTransfer[k] = 0; continue; }
+      const traitA = this.genomeId[i] * TRAIT_COUNT;
+      const traitB = this.genomeId[j] * TRAIT_COUNT;
+      const effectiveA = traits[traitA + TRAIT.JUNCTION] * junction[i];
+      const effectiveB = traits[traitB + TRAIT.JUNCTION] * junction[j];
+      const connection = Math.sqrt(Math.max(0, effectiveA * effectiveB))
+        * (0.62 + 0.38 * Math.sqrt(Math.max(0, adhesion[i] * adhesion[j])));
+      if (connection < 0.015) { this.pairTransfer[k] = 0; continue; }
+      const contactBand = clamp((JUNCTION_RADIUS - distance) / (JUNCTION_RADIUS - CONTACT_DIAMETER), 0, 1);
+      const conductance = 0.009 * connection * contactBand;
+      const difference = this.energy[i] - this.energy[j];
+      const flow = difference * conductance; // positive means i donates to j
+      this.pairTransfer[k] = flow;
+      if (flow > 0) { out[i] += flow; incoming[j] += flow; }
+      else if (flow < 0) { out[j] -= flow; incoming[i] -= flow; }
+      this.tissueLinks += 1;
+    }
+
+    for (let i = 0; i < count; i += 1) {
+      if (!this.alive[i]) continue;
+      if (out[i] > 0) outScale[i] = Math.min(1, Math.max(0, this.energy[i] - 4.2) / out[i]);
+      if (incoming[i] > 0) inScale[i] = Math.min(1, Math.max(0, 12 - this.energy[i]) / incoming[i]);
+    }
+
+    for (let k = 0; k < this.pairCount; k += 1) {
+      const flow = this.pairTransfer[k];
+      if (flow === 0) continue;
+      const i = this.pairA[k];
+      const j = this.pairB[k];
+      const scale = flow > 0 ? Math.min(outScale[i], inScale[j]) : Math.min(outScale[j], inScale[i]);
+      const transfer = flow * scale;
+      this.energy[i] -= transfer;
+      this.energy[j] += transfer;
+      this.lastEnergyTransfer[i] -= transfer;
+      this.lastEnergyTransfer[j] += transfer;
+      this.lastEnergyShared += Math.abs(transfer);
+    }
+    this.totalEnergyTransferred += this.lastEnergyShared;
+  }
+
   step({ refreshClusters = true } = {}) {
     const count = this.count;
     this.fx.fill(0, 0, count);
@@ -690,6 +800,8 @@ export class ParticleWorld {
     this.neighborWeight.fill(0, 0, count);
     this.neighborPhenotype.fill(0, 0, count * PHENOTYPE_COUNT);
     this.localSignal.fill(0, 0, count);
+    this.neighborShear.fill(0, 0, count);
+    this.contactCount.fill(0, 0, count);
     this.signalGradientX.fill(0, 0, count);
     this.signalGradientY.fill(0, 0, count);
     this.localChemA.fill(0, 0, count);
@@ -704,6 +816,11 @@ export class ParticleWorld {
     this.huntY.fill(0, 0, count);
     this.attackSource.fill(-1, 0, count);
     this.predationGain.fill(0, 0, count);
+    this.lastEnergyTransfer.fill(0, 0, count);
+    this.lastMotilityCost.fill(0, 0, count);
+    this.lastMotilityEnergySpent = 0;
+    this.lastEnergyShared = 0;
+    this.tissueLinks = 0;
 
     const interactions = this.bank.interactions;
     const traits = this.bank.traits;
@@ -728,8 +845,10 @@ export class ParticleWorld {
       const genomeBase = genomes[i] * INTERACTION_COUNT;
       const traitBase = genomes[i] * TRAIT_COUNT;
       const expressionBase = phenotypeOffset(i);
-      this.adhesionFactor[i] = (0.74 + traits[traitBase + 5] * 0.42)
+      this.adhesionFactor[i] = (0.74 + traits[traitBase + TRAIT.ADHESION] * 0.42)
         * (0.78 + this.adhesionState[i] * 0.42);
+      this.tissueStrength[i] = traits[traitBase + TRAIT.JUNCTION] * this.junctionState[i];
+      this.matrixAtCell[i] = this._sampleGrid(this.matrixField, this.x[i], this.y[i]);
       // Compress heading and front/back polarity into a reusable 2D vector.
       polarityX[i] = this.headingCos[i] * this.polarity[i] * 0.9;
       polarityY[i] = this.headingSin[i] * this.polarity[i] * 0.9;
@@ -772,6 +891,9 @@ export class ParticleWorld {
               const dy = deltaWrapped(this.y[j] - yi, this.height);
               const distanceSq = dx * dx + dy * dy;
               if (distanceSq <= INTERACTION_RADIUS * INTERACTION_RADIUS) {
+                const relativeVx = this.vx[j] - this.vx[i];
+                const relativeVy = this.vy[j] - this.vy[i];
+                const relativeSpeed = Math.hypot(relativeVx, relativeVy);
                 // Collision PBD needs only pairs close enough to touch after
                 // this tick's maximum relative travel, not every force neighbour
                 // out to the full 30-unit interaction radius.
@@ -803,11 +925,11 @@ export class ParticleWorld {
                     const pursuit = 0.28 + traits[traitA + TRAIT.FLAGELLA] * 0.72;
                     const enzyme = 0.42 + this.enzymeActivity[i] * 0.58;
                     const resistance = 1 - traits[traitB + TRAIT.MEMBRANE] * 0.55;
-                    const preyPreference = 0.25 + (1 - predationB) * 1.15;
+                    const preyPreference = 0.25 + (1 - predationB) * 0.85;
                     const proximity = 1 - distance / PREDATION_RADIUS;
                     const attack = predationA * pursuit * enzyme * resistance * preyPreference * proximity;
                     if (attack > 0.05) {
-                      this.attackPressure[j] = Math.min(5, this.attackPressure[j] + attack);
+                      this.attackPressure[j] = Math.min(3.5, this.attackPressure[j] + attack);
                       this.huntX[i] += nx * attack;
                       this.huntY[i] += ny * attack;
                       if (attack > this.attackStrength[j]) {
@@ -820,11 +942,11 @@ export class ParticleWorld {
                     const pursuit = 0.28 + traits[traitB + TRAIT.FLAGELLA] * 0.72;
                     const enzyme = 0.42 + this.enzymeActivity[j] * 0.58;
                     const resistance = 1 - traits[traitA + TRAIT.MEMBRANE] * 0.55;
-                    const preyPreference = 0.25 + (1 - predationA) * 1.15;
+                    const preyPreference = 0.25 + (1 - predationA) * 0.85;
                     const proximity = 1 - distance / PREDATION_RADIUS;
                     const attack = predationB * pursuit * enzyme * resistance * preyPreference * proximity;
                     if (attack > 0.05) {
-                      this.attackPressure[i] = Math.min(5, this.attackPressure[i] + attack);
+                      this.attackPressure[i] = Math.min(3.5, this.attackPressure[i] + attack);
                       this.huntX[j] -= nx * attack;
                       this.huntY[j] -= ny * attack;
                       if (attack > this.attackStrength[i]) {
@@ -838,7 +960,9 @@ export class ParticleWorld {
                 // A real soft-disc contact law: attraction never wins while
                 // two cell bodies overlap. Positional projection below enforces
                 // the hard minimum distance after integration.
-                let curveT = (distance - CONTACT_DIAMETER) / (INTERACTION_RADIUS - CONTACT_DIAMETER);
+                // Chemistry and quorum sensing see the full 30-unit
+                // neighbourhood; mechanical attraction is short-range only.
+                let curveT = (distance - CONTACT_DIAMETER) / (MECHANICAL_RADIUS - CONTACT_DIAMETER);
                 if (curveT < 0) curveT = 0;
                 else if (curveT > 1) curveT = 1;
                 const curve = 4 * curveT * (1 - curveT);
@@ -865,22 +989,51 @@ export class ParticleWorld {
                 // suspended until the two rendered cell bodies stop overlapping.
                 let forceA = distance < CONTACT_DIAMETER
                   ? -1.45
-                  : forceResponseA * interactionStrength * curve * adhesiveA * polarA;
+                  : distance <= MECHANICAL_RADIUS
+                    ? forceResponseA * interactionStrength * curve * adhesiveA * polarA : 0;
                 let forceB = distance < CONTACT_DIAMETER
                   ? -1.45
-                  : forceResponseB * interactionStrength * curve * adhesiveB * polarB;
+                  : distance <= MECHANICAL_RADIUS
+                    ? forceResponseB * interactionStrength * curve * adhesiveB * polarB : 0;
                 // Predatory attraction is not applied to every neighbour.
                 // The selected best target is pursued by the movement layer
                 // below, keeping hunting selective rather than a global glue.
                 if (forceA < -1.45) forceA = -1.45; else if (forceA > 0.48) forceA = 0.48;
                 if (forceB < -1.45) forceB = -1.45; else if (forceB > 0.48) forceB = 0.48;
-                this.fx[i] += nx * forceA;
-                this.fy[i] += ny * forceA;
-                this.fx[j] -= nx * forceB;
-                this.fy[j] -= ny * forceB;
+
+                // Adhesion preferences are lineage-specific, but a passive
+                // mechanical contact must obey equal-and-opposite reactions.
+                // Active asymmetry belongs in motility, signalling and hunting,
+                // not in a pair force that can create free system momentum.
+                let pairForce = (forceA + forceB) * 0.5;
+                const matrixGrip = (this.matrixAtCell[i] + this.matrixAtCell[j]) * 0.5;
+                const tissueCoupling = Math.sqrt(Math.max(0, this.tissueStrength[i] * this.tissueStrength[j]))
+                  * (0.62 + 0.38 * Math.sqrt(Math.max(0, this.adhesionState[i] * this.adhesionState[j])))
+                  * (1 + clamp(matrixGrip / 1.2, 0, 1) * 0.28);
+                let tissueDragX = 0;
+                let tissueDragY = 0;
+                if (distance <= JUNCTION_RADIUS && tissueCoupling > 0.001) {
+                  const contactBand = clamp((JUNCTION_RADIUS - distance) / (JUNCTION_RADIUS - CONTACT_DIAMETER), 0, 1);
+                  const spring = clamp((distance - TISSUE_REST_DISTANCE) * 0.58, -0.5, 0.92)
+                    * tissueCoupling * contactBand;
+                  pairForce = clamp(pairForce + spring, -1.45, 0.9);
+                  // Dashpots oppose relative radial and tangential shear. They
+                  // dissipate motion inside a tissue without pinning its centre.
+                  const damping = tissueCoupling * contactBand * 0.24;
+                  tissueDragX = relativeVx * damping;
+                  tissueDragY = relativeVy * damping;
+                  this.contactCount[i] = Math.min(255, this.contactCount[i] + 1);
+                  this.contactCount[j] = Math.min(255, this.contactCount[j] + 1);
+                }
+                this.fx[i] += nx * pairForce + tissueDragX;
+                this.fy[i] += ny * pairForce + tissueDragY;
+                this.fx[j] -= nx * pairForce + tissueDragX;
+                this.fy[j] -= ny * pairForce + tissueDragY;
 
                 let weight = 1 - distance / INTERACTION_RADIUS;
                 if (weight < 0.04) weight = 0.04;
+                this.neighborShear[i] += relativeSpeed * weight;
+                this.neighborShear[j] += relativeSpeed * weight;
                 neighborWeight[i] += weight;
                 neighborWeight[j] += weight;
                 localSignal[i] += cellSignal[j] * weight;
@@ -910,6 +1063,16 @@ export class ParticleWorld {
       }
     }
 
+    // Neighbouring junctions distribute mechanical load: a connected cell is
+    // harder to tear apart than an isolated one. This is a graded tissue shield,
+    // not immunity, and it is computed after the complete local contact graph.
+    for (let i = 0; i < count; i += 1) {
+      if (!this.alive[i] || this.attackPressure[i] <= 0) continue;
+      const contactSupport = clamp(this.contactCount[i] / 2, 0, 1);
+      const shield = clamp(this.tissueStrength[i] * contactSupport * 0.28, 0, 0.28);
+      this.attackPressure[i] *= 1 - shield;
+    }
+
     this.divisionCount = 0;
     let energyHarvested = 0;
     let deaths = 0;
@@ -929,6 +1092,7 @@ export class ParticleWorld {
         this.nextChemA[i] = this.chemA[i]; this.nextChemB[i] = this.chemB[i];
         this.nextMemoryA[i] = this.memoryA[i]; this.nextMemoryB[i] = this.memoryB[i];
         this.nextAdhesionState[i] = this.adhesionState[i];
+        this.nextJunctionState[i] = this.junctionState[i];
         this.nextPolarity[i] = this.polarity[i];
         continue;
       }
@@ -939,12 +1103,14 @@ export class ParticleWorld {
       const temperature = this._sampleGrid(this.temperatureField, this.x[i], this.y[i]);
       const light = this._sampleGrid(this.lightField, this.x[i], this.y[i]);
       const moisture = this._sampleGrid(this.soilMoisture, this.x[i], this.y[i]);
+      const matrix = this.matrixAtCell[i];
       const neighbourWeight = this.neighborWeight[i];
       const expressionBase = phenotypeOffset(i);
       const neighbourMixBase = expressionBase;
       const neighbourChemA = neighbourWeight > 0 ? this.localChemA[i] / neighbourWeight : this.chemA[i];
       const neighbourChemB = neighbourWeight > 0 ? this.localChemB[i] / neighbourWeight : this.chemB[i];
       const localSignal = neighbourWeight > 0 ? this.localSignal[i] / neighbourWeight : 0;
+      const localShear = neighbourWeight > 0 ? this.neighborShear[i] / neighbourWeight : 0;
       const divisionThreshold = traits[trait + TRAIT.DIVISION];
       const energyRatio = (this.energy[i] + this.reserve[i] * 0.42) / divisionThreshold;
       this.resourceAtCell[i] = resource;
@@ -969,6 +1135,9 @@ export class ParticleWorld {
       this.inputs[14] = clamp(resource * 2 - 1, -1, 1);
       this.inputs[15] = light * 2 - 1;
       this.inputs[16] = this.damage[i] * 2 - 1;
+      this.inputs[17] = clamp(localShear / 0.55, 0, 1) * 2 - 1;
+      this.inputs[18] = clamp(this.contactCount[i] / 2, 0, 1) * 2 - 1;
+      this.inputs[19] = clamp(matrix / 1.2, 0, 1) * 2 - 1;
 
       this.bank.evaluate(genome, this.inputs, this.hidden, this.outputs);
       // These heritable epigenetic marks integrate regulatory output over
@@ -977,6 +1146,31 @@ export class ParticleWorld {
         + (0.5 - this.memoryA[i]) * 0.0007, 0, 1);
       const memoryB = clamp(this.memoryB[i] + this.outputs[11] * 0.0045
         + (0.5 - this.memoryB[i]) * 0.0007, 0, 1);
+      const junctionTarget = clamp(0.5 + this.outputs[JUNCTION_OUTPUT] * 0.5, 0, 1);
+      const junctionState = clamp(this.junctionState[i]
+        + (junctionTarget - this.junctionState[i]) * 0.055, 0, 1);
+      this.nextJunctionState[i] = junctionState;
+
+      // A tissue is not a hard-coded class. It is the local product of an
+      // inherited junction capacity, current circuit expression and actual
+      // near-contact neighbours. Isolated cells remain motile.
+      const junctionCapacity = traits[trait + TRAIT.JUNCTION];
+      const tissueStrength = junctionCapacity * junctionState;
+      this.tissueStrength[i] = tissueStrength;
+      const contactSaturation = clamp(this.contactCount[i] / 2, 0, 1);
+      const tissueIntegration = clamp(tissueStrength * contactSaturation, 0, 1);
+      const matrixGrip = clamp(matrix / 1.2, 0, 1);
+
+      const predatorInvestment = traits[trait + TRAIT.PREDATION];
+      const pursuitCue = Math.hypot(this.huntX[i], this.huntY[i]);
+      const urgency = clamp(this.attackPressure[i] * 0.46 + pursuitCue * 0.10, 0, 0.84);
+      const energyGate = clamp((this.energy[i] + this.reserve[i] * 0.22 - 1.25) / 2.65, 0, 1);
+      const tissueMobility = Math.max(1 - tissueIntegration * 1.25, 0.10 + urgency * 0.90);
+      // Cells with little ATP cannot keep running. Threat response retains a
+      // small escape reserve, but never grants unlimited acceleration.
+      const motilityScale = clamp(tissueMobility * (0.10 + energyGate * 0.90)
+        * (1 - matrixGrip * 0.26), 0.035, 1);
+      this.motilityScale[i] = motilityScale;
 
       // Five continuously expressed cell states. The winning state is a visual
       // shorthand only; the full mixture controls physical interactions.
@@ -1031,7 +1225,6 @@ export class ParticleWorld {
       thermalStress *= 1 - Math.max(0, this.outputs[STRESS_OUTPUT]) * membraneStrength * 0.42;
       const temperatureEfficiency = clamp(1 - thermalStress * 0.82, 0.12, 1);
       const moistureEfficiency = 0.72 + moisture * 0.56;
-      const predatorInvestment = traits[trait + TRAIT.PREDATION];
       const soilUptake = resource * traits[trait + TRAIT.UPTAKE] * 0.095 * uptakeModulation
         * respirationEfficiency * moistureEfficiency * temperatureEfficiency
         * (1 - predatorInvestment * 0.28) / crowdCompetition;
@@ -1041,36 +1234,32 @@ export class ParticleWorld {
       let energy = this.energy[i] + uptake;
       const activityCost = (Math.abs(this.outputs[5]) + Math.abs(this.outputs[6]))
         * traits[trait + TRAIT.REACTION_COST];
-      const huntingCost = predatorInvestment * (0.00045 + this.enzymeActivity[i] * 0.0013);
+      const huntingCost = predatorInvestment * (0.0009 + this.enzymeActivity[i] * 0.0021);
       const equipmentCost = traits[trait + TRAIT.RESPIRATION] * 0.00022
         + traits[trait + TRAIT.PHOTOPIGMENT] * 0.00055;
       const flagella = traits[trait + TRAIT.FLAGELLA];
+      const motor = this.outputs[7];
       const maintenance = traits[trait + TRAIT.MAINTENANCE]
         * (0.72 + (chemA + chemB) * 0.11) * (1 + thermalStress * 1.65)
         * (1 + flagella * 0.12) * (1 + membraneStrength * 0.22) * (1 + traits[trait + TRAIT.THERMAL_TOLERANCE] * 0.045);
       const glowCost = traits[trait + TRAIT.LUMINESCENCE] * 0.0007;
-      const speedCost = Math.hypot(this.vx[i], this.vy[i]) * (0.00042 + flagella * 0.00065);
-      energy -= maintenance + activityCost + huntingCost + equipmentCost + secretion * 0.045 + speedCost + glowCost;
-      // Storage granules buffer starvation: surplus ATP is banked; stored
-      // carbon is mobilised when current uptake cannot cover maintenance.
-      if (energy < 6.4 && reserve > 0) {
-        const withdrawal = Math.min(6.4 - energy, reserve * 0.13);
-        energy += withdrawal;
-        reserve -= withdrawal;
-      } else if (energy > 8.4 && reserve < storageCapacity) {
-        const deposit = Math.min((energy - 8.4) * 0.26, storageCapacity - reserve);
-        energy -= deposit;
-        reserve += deposit;
-      }
-      reserve = clamp(reserve - storageCapacity * 0.000025, 0, storageCapacity);
+      const matrixProduction = tissueIntegration * clamp((energy - 1.5) / 5.0, 0, 1)
+        * (0.0010 + junctionCapacity * 0.0008);
+      const matrixCost = tissueIntegration * (0.0007 + matrixGrip * 0.00045);
+      const junctionCost = tissueStrength * 0.00125 + tissueIntegration * 0.0004;
+      energy -= maintenance + activityCost + huntingCost + equipmentCost + secretion * 0.045
+        + junctionCost + matrixCost + glowCost;
       const soilCol = Math.min(this.soilCols - 1, Math.floor(this.x[i] / this.soilCellWidth));
       const soilRow = Math.min(this.soilRows - 1, Math.floor(this.y[i] / this.soilCellHeight));
-      this.soilDrain[soilRow * this.soilCols + soilCol] += soilUptake * 0.07;
+      const environmentIndex = soilRow * this.soilCols + soilCol;
+      this.soilDrain[environmentIndex] += soilUptake * 0.07;
+      this.matrixDeposit[environmentIndex] += matrixProduction;
       energyHarvested += uptake;
       const signal = this.signal[i] * this.worldGenome.signalDecay + secretion;
       const enzymeActivity = clamp(predatorInvestment * (0.42 + Math.max(0, this.outputs[HUNT_OUTPUT]) * 0.58), 0, 1);
       this.nextEnzymeActivity[i] = enzymeActivity;
-      const attackDamage = clamp(this.damage[i] * 0.9995 + this.attackPressure[i] * 0.14 - 0.0007, 0, 1);
+      const tissueRepair = tissueIntegration * 0.0016;
+      const attackDamage = clamp(this.damage[i] * 0.9995 + this.attackPressure[i] * 0.12 - 0.0007 - tissueRepair, 0, 1);
       this.nextDamage[i] = attackDamage;
       if (attackDamage >= 1 && this.attackSource[i] >= 0) {
         const predator = this.attackSource[i];
@@ -1086,12 +1275,9 @@ export class ParticleWorld {
         this.nextReserve[i] = 0;
         continue;
       }
-      this.nextReserve[i] = reserve;
-
-      const motor = this.outputs[7];
       const gradientX = this.gradientScratch[0];
       const gradientY = this.gradientScratch[1];
-      const chemotaxis = traits[trait + 6] * 5.5;
+      const chemotaxis = traits[trait + TRAIT.DISPERSAL] * 5.5 * motilityScale;
       const gradientMagnitude = Math.hypot(gradientX, gradientY);
       let gradientTurn = 0;
       if (gradientMagnitude > 1e-8) {
@@ -1105,7 +1291,7 @@ export class ParticleWorld {
       }
       const signalMagnitude = Math.hypot(this.signalGradientX[i], this.signalGradientY[i]);
       const signalResponseGene = traits[trait + TRAIT.SIGNAL_RESPONSE];
-      const signalStrength = clamp(signalMagnitude * 18, 0, 1) * Math.abs(signalResponseGene);
+      const signalStrength = clamp(signalMagnitude * 18, 0, 1) * Math.abs(signalResponseGene) * motilityScale;
       const signalSign = Math.sign(signalResponseGene);
       const signalDirX = signalMagnitude > 1e-7 ? this.signalGradientX[i] / signalMagnitude * signalSign : 0;
       const signalDirY = signalMagnitude > 1e-7 ? this.signalGradientY[i] / signalMagnitude * signalSign : 0;
@@ -1122,7 +1308,8 @@ export class ParticleWorld {
         huntDirX = this.huntX[i] / huntMagnitude;
         huntDirY = this.huntY[i] / huntMagnitude;
         const huntCross = this.headingCos[i] * huntDirY - this.headingSin[i] * huntDirX;
-        huntTurn = clamp(huntCross, -0.5, 0.5) * predatorInvestment * (1.3 + flagella * 2.6);
+        huntTurn = clamp(huntCross, -0.5, 0.5) * predatorInvestment
+          * (1.3 + flagella * 2.6) * motilityScale;
       }
       let escapeDirX = 0;
       let escapeDirY = 0;
@@ -1138,27 +1325,58 @@ export class ParticleWorld {
           escapeDirY = awayY / awayLength;
           const cross = this.headingCos[i] * escapeDirY - this.headingSin[i] * escapeDirX;
           const response = membraneStrength * clamp(this.attackPressure[i] * 2.2, 0, 1);
-          escapeTurn = clamp(cross, -0.5, 0.5) * response * 1.35;
-          escapeImpulse = response * 0.20;
+          escapeTurn = clamp(cross, -0.5, 0.5) * response * 1.35 * motilityScale;
+          escapeImpulse = response * 0.14 * motilityScale;
         }
       }
       const nextHeading = wrapAngle(this.heading[i] + (chemA - chemB) * 0.014
         + gradientTurn + huntTurn + escapeTurn + signalTurn);
-      const propulsion = motor * 0.034 * (0.18 + flagella * 1.35);
+      const propulsion = motor * 0.048 * (0.12 + flagella * 1.22) * motilityScale;
       const headingCos = this.headingCos[i];
       const headingSin = this.headingSin[i];
-      const chaseImpulse = predatorInvestment * flagella * 0.62;
-      let vx = (this.vx[i] + this.fx[i] + headingCos * propulsion + gradientX * chemotaxis * 1.1
-        + huntDirX * chaseImpulse + escapeDirX * escapeImpulse
-        + signalDirX * signalStrength * (0.025 + flagella * 0.065)) * this.worldGenome.friction;
-      let vy = (this.vy[i] + this.fy[i] + headingSin * propulsion + gradientY * chemotaxis * 1.1
-        + huntDirY * chaseImpulse + escapeDirY * escapeImpulse
-        + signalDirY * signalStrength * (0.025 + flagella * 0.065)) * this.worldGenome.friction;
+      const chaseImpulse = predatorInvestment * flagella * 0.17 * motilityScale;
+      const signalImpulse = signalStrength * (0.018 + flagella * 0.035);
+      const activeDriveX = headingCos * propulsion + gradientX * chemotaxis * 1.1
+        + huntDirX * chaseImpulse + escapeDirX * escapeImpulse + signalDirX * signalImpulse;
+      const activeDriveY = headingSin * propulsion + gradientY * chemotaxis * 1.1
+        + huntDirY * chaseImpulse + escapeDirY * escapeImpulse + signalDirY * signalImpulse;
+      let vx = (this.vx[i] + this.fx[i] + activeDriveX) * this.worldGenome.friction;
+      let vy = (this.vy[i] + this.fy[i] + activeDriveY) * this.worldGenome.friction;
       const speed = Math.hypot(vx, vy);
       if (speed > MAX_PARTICLE_SPEED) {
         vx *= MAX_PARTICLE_SPEED / speed;
         vy *= MAX_PARTICLE_SPEED / speed;
       }
+
+      // The motor pays for all active drive (flagella, chemotaxis, hunting and
+      // escape) plus quadratic drag work. This is coupled to energy gating
+      // above, so exhausted cells genuinely slow down instead of coasting at
+      // full speed with an almost-free ATP bill.
+      const activeDrive = Math.hypot(activeDriveX, activeDriveY);
+      const actualSpeed = Math.hypot(vx, vy);
+      const motorWork = Math.abs(motor) * flagella
+        * (0.22 + traits[trait + TRAIT.DISPERSAL] * 1.8) * motilityScale;
+      const movementCost = activeDrive * (0.15 + flagella * 0.10)
+        + motorWork * 0.018
+        + actualSpeed * actualSpeed * (0.0025 + flagella * 0.006);
+      energy -= movementCost;
+      this.lastMotilityCost[i] = movementCost;
+      this.lastMotilityEnergySpent += movementCost;
+      this.totalMotilityEnergySpent += movementCost;
+
+      // Storage is evaluated after movement. This prevents a cell from
+      // spending the same ATP on locomotion and then withdrawing it again.
+      if (energy < 6.4 && reserve > 0) {
+        const withdrawal = Math.min(6.4 - energy, reserve * 0.13);
+        energy += withdrawal;
+        reserve -= withdrawal;
+      } else if (energy > 8.4 && reserve < storageCapacity) {
+        const deposit = Math.min((energy - 8.4) * 0.26, storageCapacity - reserve);
+        energy -= deposit;
+        reserve += deposit;
+      }
+      reserve = clamp(reserve - storageCapacity * 0.000025, 0, storageCapacity);
+      this.nextReserve[i] = reserve;
 
       const movedX = this.x[i] + vx;
       const movedY = this.y[i] + vy;
@@ -1178,13 +1396,6 @@ export class ParticleWorld {
       this.nextPolarity[i] = clamp(this.polarity[i] + (clamp(this.outputs[POLARITY_OUTPUT] * 1.6, -1, 1) - this.polarity[i]) * 0.06, -1, 1);
       this.age[i] += 1;
 
-      if (energy <= 0.01) {
-        this.alive[i] = 0;
-        this.genomeId[i] = -1;
-        if (this.freeCount < this.capacity) this.freeSlots[this.freeCount++] = i;
-        deaths += 1;
-        continue;
-      }
       survivors += 1;
 
       const chance = 0.00018 + Math.max(0, energyRatio - 1.10) * 0.00042;
@@ -1212,6 +1423,7 @@ export class ParticleWorld {
     tmp = this.memoryA; this.memoryA = this.nextMemoryA; this.nextMemoryA = tmp;
     tmp = this.memoryB; this.memoryB = this.nextMemoryB; this.nextMemoryB = tmp;
     tmp = this.adhesionState; this.adhesionState = this.nextAdhesionState; this.nextAdhesionState = tmp;
+    tmp = this.junctionState; this.junctionState = this.nextJunctionState; this.nextJunctionState = tmp;
     tmp = this.polarity; this.polarity = this.nextPolarity; this.nextPolarity = tmp;
     this.tick += 1;
 
@@ -1229,6 +1441,20 @@ export class ParticleWorld {
       this.energy[i] += intoEnergy;
       this.reserve[i] = Math.min(capacity, this.reserve[i] + gain - intoEnergy);
     }
+    this._shareTissueEnergy(count);
+    // Cells that have exhausted both current ATP and local gap-junction help
+    // now die. Delaying this check by one contact-transfer phase lets a tissue
+    // keep a neighbour alive instead of deleting it before help can arrive.
+    for (let i = 0; i < count; i += 1) {
+      if (!this.alive[i] || this.energy[i] > 0.01) continue;
+      this.alive[i] = 0;
+      this.genomeId[i] = -1;
+      this.energy[i] = 0;
+      this.reserve[i] = 0;
+      if (this.freeCount < this.capacity) this.freeSlots[this.freeCount++] = i;
+      deaths += 1;
+      survivors -= 1;
+    }
     let births = 0;
     for (let c = 0; c < this.divisionCount; c += 1) {
       const parent = this.divisionCandidates[c];
@@ -1243,7 +1469,7 @@ export class ParticleWorld {
       let childX = 0; let childY = 0; let childAngle = angleBase;
       for (let attempt = 0; attempt < 12; attempt += 1) {
         const angle = angleBase + attempt * 2.399963229728653;
-        const distance = REPULSION_RADIUS * (1.12 + attempt * 0.055);
+        const distance = CONTACT_DIAMETER * (1.06 + attempt * 0.022);
         const candidateX = wrap(this.x[parent] + Math.cos(angle) * distance, this.width);
         const candidateY = wrap(this.y[parent] + Math.sin(angle) * distance, this.height);
         let clear = true;
@@ -1308,6 +1534,11 @@ export class ParticleWorld {
     let underAttackCount = 0;
     let signalSum = 0;
     let maxSignal = 0;
+    let junctionSum = 0;
+    let tissueCells = 0;
+    let motilityScaleSum = 0;
+    let matrixSum = 0;
+    let motilityCostSum = 0;
     const phenotypeCounts = Array(PHENOTYPE_COUNT).fill(0);
     for (let i = 0; i < this.count; i += 1) {
       if (!this.alive[i]) continue;
@@ -1324,6 +1555,11 @@ export class ParticleWorld {
       if (this.attackSource[i] >= 0) underAttackCount += 1;
       signalSum += this.signal[i];
       maxSignal = Math.max(maxSignal, this.signal[i]);
+      junctionSum += this.tissueStrength[i];
+      motilityScaleSum += this.motilityScale[i];
+      matrixSum += this.matrixAtCell[i];
+      motilityCostSum += this.lastMotilityCost[i];
+      if (this.contactCount[i] >= 1 && this.tissueStrength[i] > 0.45) tissueCells += 1;
       phenotypeCounts[this.phenotype[i]] += 1;
     }
     let lineages = 0;
@@ -1361,6 +1597,16 @@ export class ParticleWorld {
       underAttackCount,
       averageSignal: population ? signalSum / population : 0,
       maxSignal,
+      averageJunctionStrength: population ? junctionSum / population : 0,
+      tissueCells,
+      tissueLinks: this.tissueLinks,
+      energyShared: this.lastEnergyShared,
+      totalEnergyTransferred: this.totalEnergyTransferred,
+      averageMotilityScale: population ? motilityScaleSum / population : 0,
+      averageMatrix: population ? matrixSum / population : 0,
+      averageMotilityCost: population ? motilityCostSum / population : 0,
+      motilityEnergySpent: this.lastMotilityEnergySpent,
+      totalMotilityEnergySpent: this.totalMotilityEnergySpent,
       nearbyPairs: this.nearbyPairs,
       movement: population ? speedSum / population : 0,
     };
@@ -1400,6 +1646,11 @@ export class ParticleWorld {
       phenotypeName: PHENOTYPE_NAMES[this.phenotype[index]],
       phenotypeExpression: Array.from(this.phenotypeExpression.subarray(base, base + PHENOTYPE_COUNT)),
       adhesionState: this.adhesionState[index], polarity: this.polarity[index],
+      junctionState: this.junctionState[index], tissueStrength: this.tissueStrength[index],
+      motilityScale: this.motilityScale[index], energyTransfer: this.lastEnergyTransfer[index],
+      motilityCost: this.lastMotilityCost[index],
+      matrix: this.matrixAtCell[index],
+      mechanicalShear: this.neighborShear[index], contactCount: this.contactCount[index],
       clusterId: this.clusterId[index],
       clusterSize: root >= 0 ? this.clusterSizes[root] : 1,
       genome,
@@ -1422,13 +1673,13 @@ export class ParticleWorld {
   getExperimentRecipe() {
     return {
       format: 'xenos-particle-experiment',
-      formatVersion: 13,
-      simulationVersion: '0.13.0',
+      formatVersion: 14,
+      simulationVersion: '0.14.0',
       config: { seed: this.seed, profile: this.profileKey, width: this.width, height: this.height, initialPopulation: this.initialPopulation, mutationRate: this.mutationRate, initialMode: this.modeHistory[0].mode },
       modeHistory: this.modeHistory.map((entry) => ({ tick: entry.tick, mode: entry.mode })),
       steps: this.tick,
       expectedStateHash: this.stateHash(),
-      note: 'Deterministic ecological particle world. Finite periodic soil resources diffuse and regenerate; temperature and light form spatial niches. Cells carry continuous respiration, storage, photopigment, flagella, membrane, predation and thermal-adaptation traits; selection acts through energy balance, predation, survival and division. Phenotypes are regulatory states, not fixed roles.',
+      note: 'Deterministic ecological particle world. Finite periodic soil resources diffuse and regenerate; temperature and light form spatial niches. Cells carry continuous metabolic and predation traits, energy-limited motors, a mechanosensitive junction circuit and a slow extracellular-matrix field. Stable low-shear contacts can damp motility and redistribute ATP; phenotypes and tissue behaviour emerge from regulation and selection, not fixed roles.',
     };
   }
 
@@ -1450,6 +1701,7 @@ export class ParticleWorld {
       meanSoilResource: this.soilResource.reduce((sum, value) => sum + value, 0) / this.soilResource.length,
       meanTemperature: this.temperatureField.reduce((sum, value) => sum + value, 0) / this.temperatureField.length,
       meanLight: this.lightField.reduce((sum, value) => sum + value, 0) / this.lightField.length,
+      meanMatrix: this.matrixField.reduce((sum, value) => sum + value, 0) / this.matrixField.length,
     };
   }
 
@@ -1478,6 +1730,8 @@ export class ParticleWorld {
     }
     mix(this.totalBirths); mix(this.totalDeaths); mix(this.totalMutations);
     mix(this.totalPredationKills); mix(Math.round(this.totalPredationEnergy * 100000));
+    mix(Math.round(this.totalEnergyTransferred * 100000));
+    mix(Math.round(this.totalMotilityEnergySpent * 100000));
     mix(this.totalPhenotypeTransitions); mix(this.count); mix(this.freeCount);
     for (let i = 0; i < this.profileKey.length; i += 1) mix(this.profileKey.charCodeAt(i));
     for (let i = 0; i < this.freeCount; i += 1) mix(this.freeSlots[i]);
@@ -1494,6 +1748,7 @@ export class ParticleWorld {
       mix(Math.round(this.reserve[i] * 10000)); mix(Math.round(this.damage[i] * 10000));
       mix(Math.round(this.enzymeActivity[i] * 10000));
       mix(Math.round(this.memoryA[i] * 10000)); mix(Math.round(this.memoryB[i] * 10000));
+      mix(Math.round(this.junctionState[i] * 10000));
       const base = phenotypeOffset(i);
       for (let k = 0; k < PHENOTYPE_COUNT; k += 1) mix(Math.round(this.phenotypeExpression[base + k] * 100000));
     }
@@ -1514,6 +1769,7 @@ export class ParticleWorld {
       mix(Math.round(this.soilMoisture[i] * 100000));
       mix(Math.round(this.temperatureField[i] * 1000));
       mix(Math.round(this.lightField[i] * 100000));
+      mix(Math.round(this.matrixField[i] * 100000));
     }
     for (let root = 0; root < this.count; root += 1) if (this.clusterSizes[root]) { mix(root); mix(this.clusterSizes[root]); }
     return hash.toString(16).padStart(8, '0');

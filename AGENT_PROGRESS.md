@@ -1,38 +1,41 @@
 # XENOS Progress Log
 
-## Current milestone: 0.13 — signals, attack-state clarity and display controls
+## Current milestone: 0.14 — mechanosensitive tissue and energy-limited motility
 
-### v0.13 implementation
-- Added a dedicated regulatory output for extracellular signal secretion and an inherited signed receptor-preference trait. Positive values chemotax toward the signal gradient; negative values move away; zero is neutral. Signal has basal secretion, regulatory modulation, decay, neighbour sensing, a movement response and measurable average/maximum statistics.
-- Predation now distinguishes current targets from accumulated wounds. Hunter count uses the same threshold as the view; wounds are counted at 0.05 damage. The predator layer uses four colours: other cells, hunters, targeted, wounded.
-- Adjusted the contact damage model so membrane defence moderates attack but does not make ordinary cells immune. Added a regression ensuring a low-predation prey cell can be targeted and damaged, and digested biomass enters the predator at lysis.
-- A–E labels now describe the palette (Amber, Mint, Cyan, Magenta, Periwinkle) and explain these are dominant expression channels, not species/jobs. Chemistry, epigenetic difference, signal, energy, nutrients and temperature have separately titled scales. Epigenetic marks view is visible and labelled again.
-- Added persisted 85–150% typography scale and a persisted repeated-world display toggle. The default renderer shows one fundamental tile; optional copies are presentation only. Physical positions, pair interactions and toroidal wrap semantics are unchanged.
-- Photopigment's function was clarified: it converts local light into additional energy, while carrying an equipment maintenance cost. It is useful in lit niches, not a universal advantage.
-- Simulation/package version 0.13.0 and deterministic replay schema v13.
+### User direction
+- Treat the project as an evolving artificial-life research system: add coherent mechanics without fixed cell jobs or pre-scripted organisms.
+- Stop the population-wide swirling aggregate; make locomotion energetically real and let stable tissue-like behaviour emerge through local feedback.
+- Cells should be able to hold local positions, damp relative motion and share metabolic energy through contacts.
 
-### v0.13 verification
+### v0.14 implementation
+- Mechanical forces are now reciprocal. Each cell's genome still computes a different recognition response, but the pair responses are averaged and applied as equal-and-opposite impulses so a pair cannot inject net momentum into the world. The mechanical attraction envelope ends at 18 world units; 30 units remain the chemical/perception and broad-phase candidate radius.
+- Added inherited gap-junction capacity and a 16-output regulatory network. Two new inputs measure contact density and relative-neighbour shear; output 15 controls slow junction maturation. Stable low-shear contact strengthens the state; isolation and shear relax it.
+- Added contact springs and relative-velocity damping inside a 16.5-unit tissue capture radius, with 9.72-unit rest spacing. These links act alongside the existing 9-unit hard-disc collision solver; they do not assign cell slots or permanent organism IDs.
+- Mature contacts suppress autonomous motility (contact inhibition). Flagellar thrust, chemotaxis, signal following, pursuit and escape share the same motility gate. Energy availability controls the gate, while active drive, motor work and quadratic speed/drag work are charged against ATP.
+- Gap junctions transfer ATP from neighbours above a donor floor to cells in need. Outgoing and incoming flows are scaled proportionally to available surplus and receiver headroom; sharing happens before starvation death, so a connected cell can rescue a neighbour. The simplified transfer is conservative.
+- Added a Tissue visualisation layer, live motor-cost statistic and selected-cell diagnostics for junction capacity, tissue strength, motility gate, movement ATP cost, contact count and signed energy transfer.
+- Updated replay schema and simulation/package version to v14 / 0.14.0.
+
+### v0.14 verification
 - `npm run check`: passes.
-- `npm test`: 28/28 pass. New tests cover positive/negative/neutral signal response, signal output-dependent secretion, non-predator injury, biomass transfer on lysis, and v13 replay. Multi-seed ecology checks require viable bounded population, many small near-contact components, non-predator wounds, distinct lineages and expression diversity.
-- Chromium/Google Chrome headless browser check at 1440×1000: worker began at tick 0 and advanced to tick 33 with 1,400 cells, no page errors. Tested all nine visual layers; correct exclusive legend visibility verified for cells, soil, temperature, predation, signals, chemistry, epigenetic marks, energy and organelles. Repeated-world switch changed the world hint; single-world switch restored it. Typography scale 130% applied to CSS and persisted to localStorage. Follow-up interaction run reached tick 158 / population 1,437 with no page errors and no failed network requests.
-- `git diff --check`: passes. Commit was still pending at the start of the 0.14 work session.
+- `npm test`: 34/34 tests pass, including reciprocal force response, hard contact, ATP donor floor/receiver cap, contact inhibition, sustained movement cost, low-energy motor throttling, junction maturation, finite soil, predator injury and deterministic v14 replay.
+- Multi-seed 1,000-tick Bloom experiments (1,000 initial cells, 1,000×1,000) retain viable populations while avoiding giant connected blobs. Observed final populations ranged 636–1,070; largest near-contact components were 6–8 cells; tissue-coupled cells varied by seed.
+- A 3,000-tick run on the lower-performing seed 1 stabilised at 581 cells rather than collapsing; largest near-contact component was 9. Tissue cell count declined as the resource landscape selected against some junction-heavy lineages.
+- Average movement in the measured runs was about 0.14–0.28 world units/tick. Average per-cell motor cost was about 0.0034 ATP/tick. The motor gate and cost are now visible in the inspector/HUD.
 
-### v0.13 limitations retained
-- The signal is one scalar diffusible field with receptor preference, not a family of ligands/receptors or a true reaction-diffusion PDE.
-- The current `adhesionState` is a cell-level regulatory variable multiplied into near-field force; there is not yet a durable gap-junction/tissue network, intercellular energy conservation or homeostatic tissue quiescence. These are the next planned biological mechanics.
-- The previous `different seeds` test used `clusters > 1000`, a logically impossible predicate when population was below 1,000. It now checks component count as a large fraction of extant population, alongside largest-component bounds.
+### Known limitations
+- Tissue is currently a spring-dashpot/gap-junction system with a coarse 64×48 scalar ECM field, not a full tissue simulator. No deformable membranes, explicit cytoskeletal fibres, ECM fibre architecture/strain remodelling, channel-selective gap-junction transport or explicit cell-cycle checkpoints yet.
+- The 2D toroidal topology is unchanged. The 3D viewer remains a geometric inspection embedding, not 3D physics.
+- A finite resource landscape changes carrying capacity; different seeds can settle at different population levels. Multi-thousand-tick stability is now tested, but open-ended evolution and elaborate body plans are not demonstrated.
 
-### Next work: 0.14 — tissue physiology and suppression of the vortex attractor
-- Diagnose the persistent high-density swirl and why locomotion barely affects energy budgets. Measure speed and movement expenditure over multiple seeds.
-- Make internal mechanical pair forces momentum-conserving. Current genome-specific forces act differently on the two recipients and can inject net momentum into aggregates; preserve selective adhesion but make mechanical reactions equal and opposite.
-- Introduce inherited junction/gap-coupling capacity, mechanosensitive regulation, contact-dependent damped springs and shear damping; no fixed roles or hand-placed cell slots.
-- Make flagellar propulsion and sustained movement consume meaningful energy. Use contact inhibition of motility and reduce the homeostatic drive in well-connected tissue, while allowing escape/hunting to temporarily override quiescence.
-- Add conservative energy transfer between directly connected cells, with donor floors and recipient caps, to allow phototrophic/resource-rich cells to support neighbours. Make junctions costly so sharing and mechanical stability must pay for themselves ecologically.
-- Measure tissue persistence, contact lifetime, connected-component distribution, velocity shear, mean speed, energy-transfer balance, population and lineages over several seeds and multi-thousand-tick runs. Reject any implementation that merely pins cells or creates another global attractor.
+### Next experiments
+1. Validate 1,400 / 4,000-cell browser performance and the tissue layer after this release.
+2. Measure tissue contact lifetimes, shear, ATP flow and lineage fitness over longer runs.
+3. Measure ECM persistence, contact lifetime and energy-transfer advantage across lineages before adding finer matrix mechanics; do not add decorative fields without a measurable biological function.
 
 ---
 
-## Current milestone: 0.12 — soil ecology, bacterial apparatus, temperature adaptation, predation and selection
+## Historical milestone: 0.12 — soil ecology, bacterial apparatus, temperature adaptation, predation and selection
 
 ### User direction
 - Prioritize real performance and usability fixes; the older interface felt slow, cluttered and difficult to navigate.

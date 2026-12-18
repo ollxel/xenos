@@ -373,7 +373,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 1px s
   .predation-legend b { font-size: calc(6px * var(--ui-font-scale, 1)); }
 }
 
-/* XENOS 0.13 settings and mode-aware legends. */
+/* XENOS 0.14 tissue controls and mode-aware legends. */
 .setting-check { display: flex; align-items: center; gap: 8px; min-height: 28px; color: var(--text); font-size: calc(11px * var(--ui-font-scale)); cursor: pointer; }
 .setting-check input { width: 14px; height: 14px; margin: 0; accent-color: #9eb8a9; }
 .display-settings-section .field-hint { margin-top: 3px; margin-bottom: 8px; }

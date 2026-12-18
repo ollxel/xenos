@@ -1,6 +1,6 @@
 {
   "name": "xenos-artificial-life",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "private": true,
   "type": "module",
   "description": "A deterministic continuous-space particle-life laboratory with randomly seeded Particle Life dynamics, local gene regulation and scalable multicellular structures.",

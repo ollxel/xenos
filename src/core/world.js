@@ -1,3 +1,4 @@
+// ARCHIVED: superseded lattice engine. The browser runtime uses ParticleWorld in particle_world.js.
 import { createRng, hashCell, mix32, normalizeSeed } from './rng.js';
 import { GenomeBank, MAX_GENOMES, TRAIT_COUNT } from './genetics.js';
 

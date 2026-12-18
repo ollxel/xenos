@@ -1,33 +1,65 @@
 import { createRng, hashCell, mix32, normalizeSeed } from './rng.js';
-import { GenomeBank, MAX_GENOMES, TRAIT_COUNT } from './genetics.js';
+import {
+  GenomeBank, MAX_GENOMES, TRAIT_COUNT, PHENOTYPE_COUNT, PHENOTYPE_NAMES,
+  INPUTS, HIDDEN, OUTPUTS, WEIGHT_COUNT, INTERACTION_COUNT, POLARITY_OUTPUT,
+  TRAIT, HUNT_OUTPUT, STRESS_OUTPUT, SIGNAL_OUTPUT,
+} from './genetics.js';
 
-export const PARTICLE_ROLES = Object.freeze({ CORE: 0, HARVESTER: 1, MEMBRANE: 2, MOTOR: 3, REPRODUCTIVE: 4 });
-export const PARTICLE_ROLE_NAMES = Object.freeze(['core', 'harvester', 'membrane', 'motor', 'reproductive']);
+export const PARTICLE_PHENOTYPES = PHENOTYPE_NAMES;
 export const DEFAULT_SPACE = Object.freeze({ width: 1040, height: 700 });
-export const MAX_PARTICLES = 2600;
+export const DEFAULT_INITIAL_POPULATION = 1200;
+export const MAX_PARTICLES = 12000;
 
-const CELL_RADIUS = 4.6;
-const REST_DISTANCE = CELL_RADIUS * 2.25;
-const INTERACTION_RADIUS = 25;
-const HASH_CELL_SIZE = 10;
-const HASH_RANGE = Math.ceil(INTERACTION_RADIUS / HASH_CELL_SIZE);
+const CELL_RADIUS = 4.5;
+const CONTACT_DIAMETER = CELL_RADIUS * 2;
+const MAX_PARTICLE_SPEED = 2.8;
+const REPULSION_RADIUS = 9.5;
+const INTERACTION_RADIUS = 30;
+// Reuse the complete force-neighbour list for contact projection. A narrower
+// one-tick lookahead missed pairs pushed together by crowded contact chains.
+const COLLISION_LOOKAHEAD = INTERACTION_RADIUS;
+const COLLISION_LOOKAHEAD_SQ = COLLISION_LOOKAHEAD * COLLISION_LOOKAHEAD;
+const CLUSTER_LINK_DISTANCE = 10.2; // near-contact adhesion graph; prevents loose crowd percolation
+const PREDATION_RADIUS = 14;
+const HUNTER_DISPLAY_THRESHOLD = 0.45;
+const WOUND_DISPLAY_THRESHOLD = 0.05;
+const SOIL_COLS = 64;
+const SOIL_ROWS = 48;
+const SOIL_COUNT = SOIL_COLS * SOIL_ROWS;
+const HASH_CELL_SIZE = 15;
+const INTERACTION_RANGE = Math.ceil(INTERACTION_RADIUS / HASH_CELL_SIZE);
+const CLUSTER_RANGE = Math.ceil(CLUSTER_LINK_DISTANCE / HASH_CELL_SIZE);
+const DIVISION_RANGE = 1;
+const MAX_HEADING_TURN_SINE = Math.sin(0.065);
 const TAU = Math.PI * 2;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const wrap = (value, extent) => ((value % extent) + extent) % extent;
+const wrapAngle = (angle) => angle < 0 ? angle + TAU : angle >= TAU ? angle - TAU : angle;
 const deltaWrapped = (delta, extent) => delta > extent * 0.5 ? delta - extent : delta < -extent * 0.5 ? delta + extent : delta;
+const phenotypeOffset = (index) => index * PHENOTYPE_COUNT;
 
 export const PARTICLE_PROFILES = Object.freeze({
-  BLOOM: { label: 'Bloom', subtitle: 'A gentle continuous resource field with broad, diffuse gradients.', law: 'uniform', mutationRate: 0.018, regeneration: 1.0 },
-  OASIS: { label: 'Oasis', subtitle: 'Separated nutrient wells create distinct ecological niches.', law: 'oasis', mutationRate: 0.022, regeneration: 0.92 },
-  TIDAL: { label: 'Tidal', subtitle: 'Moving resource bands reward migration and flexible cell roles.', law: 'tidal', mutationRate: 0.02, regeneration: 1.08 },
-  RELAY: { label: 'Relay', subtitle: 'Interference-like resource bands and chemical signalling.', law: 'relay', mutationRate: 0.025, regeneration: 0.96 },
+  BLOOM: { label: 'Bloom', subtitle: 'A broad, gently varying nutrient field.', law: 'uniform', mutationRate: 0.018, regeneration: 1.0 },
+  OASIS: { label: 'Oasis', subtitle: 'Separated nutrient wells create ecological niches.', law: 'oasis', mutationRate: 0.022, regeneration: 0.92 },
+  TIDAL: { label: 'Tidal', subtitle: 'Moving nutrient bands reward changing local strategies.', law: 'tidal', mutationRate: 0.02, regeneration: 1.08 },
+  RELAY: { label: 'Relay', subtitle: 'Interference-like resource waves and chemical signalling.', law: 'relay', mutationRate: 0.025, regeneration: 0.96 },
 });
 
+/**
+ * XENOS 0.12 — resource-limited soil ecology, temperature adaptation, predation and contact PBD.
+ *
+ * The genome does not assign a cell role or permanent species. It encodes a
+ * local regulatory circuit and quantitative ecological traits. Resource
+ * patches can be depleted and regenerate; cells compete for soil chemistry,
+ * light and temperature niches. Hunting, membrane defence and motility are
+ * heritable continuous strategies, not predefined predator/prey roles. A
+ * cell's phenotype remains a context-dependent expression vector.
+ */
 export class ParticleWorld {
   constructor(options = {}) {
     this.seed = normalizeSeed(options.seed ?? 424242);
-    this.width = clamp(Number(options.width ?? DEFAULT_SPACE.width), 520, 1800);
-    this.height = clamp(Number(options.height ?? DEFAULT_SPACE.height), 360, 1200);
+    this.width = clamp(Number(options.width ?? DEFAULT_SPACE.width), 520, 10000);
+    this.height = clamp(Number(options.height ?? DEFAULT_SPACE.height), 360, 10000);
     this.profileKey = PARTICLE_PROFILES[options.profile] ? options.profile : 'BLOOM';
     this.profile = PARTICLE_PROFILES[this.profileKey];
     this.mode = options.mode === 'directed' ? 'directed' : 'natural';
@@ -35,13 +67,22 @@ export class ParticleWorld {
     this.mutationRate = clamp(options.mutationRate ?? this.profile.mutationRate, 0, 0.2);
     this.tick = 0;
     this.capacity = MAX_PARTICLES;
+    this.initialPopulation = clamp(Math.floor(options.initialPopulation ?? DEFAULT_INITIAL_POPULATION), 120, this.capacity);
     this.count = 0;
+    this.freeCount = 0;
+    this.freeSlots = new Int32Array(this.capacity);
     this.population = 0;
     this.totalBirths = 0;
     this.totalDeaths = 0;
-    this.totalSporeBirths = 0;
-    this.nextOrganismId = 1;
+    this.totalMutations = 0;
+    this.totalPhenotypeTransitions = 0;
     this.totalEnergyHarvested = 0;
+    this.totalPredationKills = 0;
+    this.totalPredationEnergy = 0;
+    this.nearbyPairs = 0;
+    this.clusterCount = 0;
+    this.multicellularCount = 0;
+    this.largestCluster = 0;
     this.rng = createRng(this.seed ^ 0xC8013EA4);
     this.bank = new GenomeBank(this.seed);
 
@@ -50,45 +91,98 @@ export class ParticleWorld {
     this.vx = new Float32Array(this.capacity); this.nextVx = new Float32Array(this.capacity);
     this.vy = new Float32Array(this.capacity); this.nextVy = new Float32Array(this.capacity);
     this.fx = new Float32Array(this.capacity); this.fy = new Float32Array(this.capacity);
+    this.heading = new Float32Array(this.capacity); this.nextHeading = new Float32Array(this.capacity);
+    this.nextHeadingCos = new Float32Array(this.capacity);
+    this.nextHeadingSin = new Float32Array(this.capacity);
     this.energy = new Float32Array(this.capacity); this.nextEnergy = new Float32Array(this.capacity);
+    this.reserve = new Float32Array(this.capacity); this.nextReserve = new Float32Array(this.capacity);
+    this.damage = new Float32Array(this.capacity); this.nextDamage = new Float32Array(this.capacity);
+    this.attackPressure = new Float32Array(this.capacity);
+    this.attackStrength = new Float32Array(this.capacity);
+    this.huntX = new Float32Array(this.capacity);
+    this.huntY = new Float32Array(this.capacity);
+    this.attackSource = new Int32Array(this.capacity); this.attackSource.fill(-1);
+    this.predationGain = new Float32Array(this.capacity);
+    this.enzymeActivity = new Float32Array(this.capacity); this.nextEnzymeActivity = new Float32Array(this.capacity);
+    this.temperatureAtCell = new Float32Array(this.capacity);
+    this.lightAtCell = new Float32Array(this.capacity);
+    this.moistureAtCell = new Float32Array(this.capacity);
     this.signal = new Float32Array(this.capacity); this.nextSignal = new Float32Array(this.capacity);
+    this.chemA = new Float32Array(this.capacity); this.nextChemA = new Float32Array(this.capacity);
+    this.chemB = new Float32Array(this.capacity); this.nextChemB = new Float32Array(this.capacity);
+    this.memoryA = new Float32Array(this.capacity); this.nextMemoryA = new Float32Array(this.capacity);
+    this.memoryB = new Float32Array(this.capacity); this.nextMemoryB = new Float32Array(this.capacity);
+    this.adhesionState = new Float32Array(this.capacity); this.nextAdhesionState = new Float32Array(this.capacity);
+    this.polarity = new Float32Array(this.capacity); this.nextPolarity = new Float32Array(this.capacity);
+
     this.genomeId = new Int16Array(this.capacity); this.genomeId.fill(-1);
-    this.organismId = new Int32Array(this.capacity); this.organismId.fill(-1);
+    this.phenotype = new Uint8Array(this.capacity);
+    this.phenotypeExpression = new Float32Array(this.capacity * PHENOTYPE_COUNT);
     this.alive = new Uint8Array(this.capacity);
-    this.role = new Uint8Array(this.capacity);
-    this.roleExpression = new Float32Array(this.capacity * 5);
     this.age = new Uint32Array(this.capacity);
     this.nextDivisionTick = new Uint32Array(this.capacity);
     this.neighborCount = new Uint8Array(this.capacity);
-    this.sameNeighborCount = new Uint8Array(this.capacity);
-    this.neighborSectorMask = new Uint8Array(this.capacity);
+    this.neighborWeight = new Float32Array(this.capacity);
+    this.neighborPhenotype = new Float32Array(this.capacity * PHENOTYPE_COUNT);
     this.localSignal = new Float32Array(this.capacity);
+    this.signalGradientX = new Float32Array(this.capacity);
+    this.signalGradientY = new Float32Array(this.capacity);
+    this.localChemA = new Float32Array(this.capacity);
+    this.localChemB = new Float32Array(this.capacity);
+    this.interactionResponse = new Float32Array(this.capacity * PHENOTYPE_COUNT);
+    this.adhesionFactor = new Float32Array(this.capacity);
+    this.polarityX = new Float32Array(this.capacity);
+    this.polarityY = new Float32Array(this.capacity);
+    this.headingCos = new Float32Array(this.capacity);
+    this.headingSin = new Float32Array(this.capacity);
+    this.gradientScratch = new Float32Array(2);
     this.resourceAtCell = new Float32Array(this.capacity);
-    this.gradientX = new Float32Array(this.capacity);
-    this.gradientY = new Float32Array(this.capacity);
+    this.soilCols = SOIL_COLS; this.soilRows = SOIL_ROWS;
+    this.soilCellWidth = this.width / this.soilCols;
+    this.soilCellHeight = this.height / this.soilRows;
+    this.soilResource = new Float32Array(SOIL_COUNT);
+    this.nextSoilResource = new Float32Array(SOIL_COUNT);
+    this.soilCapacity = new Float32Array(SOIL_COUNT);
+    this.soilMoisture = new Float32Array(SOIL_COUNT);
+    this.temperatureField = new Float32Array(SOIL_COUNT);
+    this.lightField = new Float32Array(SOIL_COUNT);
+    this.soilDrain = new Float32Array(SOIL_COUNT);
     this.divisionCandidates = new Int32Array(this.capacity);
     this.divisionCount = 0;
-    this.organismParent = new Uint32Array(this.capacity + 1);
-    this.organismBornAt = new Uint32Array(this.capacity + 1);
-    this.organismCounts = new Uint16Array(this.capacity + 1);
-    this.organismRoleBias = new Float32Array(MAX_GENOMES * 4);
-    this.organismVisited = new Uint8Array(this.capacity);
+
+    this.clusterId = new Int32Array(this.capacity);
+    this.clusterSizes = new Uint16Array(this.capacity);
+    this.clusterParent = new Int32Array(this.capacity);
+    this.clusterWeight = new Uint16Array(this.capacity);
 
     this.hashCols = Math.ceil(this.width / HASH_CELL_SIZE);
     this.hashRows = Math.ceil(this.height / HASH_CELL_SIZE);
     this.hashHeads = new Int32Array(this.hashCols * this.hashRows);
     this.hashNext = new Int32Array(this.capacity);
-    this.bondA = new Int32Array(this.capacity * 8);
-    this.bondB = new Int32Array(this.capacity * 8);
+    this.bondA = new Int32Array(this.capacity * 6);
+    this.bondB = new Int32Array(this.capacity * 6);
     this.bondCount = 0;
-    this.nearbyPairs = 0;
+    // Reuse the exact neighbour pairs found by the force pass for contact PBD.
+    this.pairCapacity = this.capacity * 64;
+    this.pairA = new Int32Array(this.pairCapacity);
+    this.pairB = new Int32Array(this.pairCapacity);
+    this.pairCount = 0;
+    this.pairOverflow = false;
 
     this.rngWorld = createRng(this.seed ^ 0xAD90777D);
     this.oases = [];
     this.target = { x: this.width * 0.77, y: this.height * 0.5, radius: Math.min(this.width, this.height) * 0.16 };
+    this.inputs = new Float32Array(INPUTS);
+    this.hidden = new Float32Array(HIDDEN);
+    this.outputs = new Float32Array(OUTPUTS);
+    this.targetExpression = new Float32Array(PHENOTYPE_COUNT);
+
     this._buildWorldGenome();
+    this._initializeEnvironment();
+    this.hashHeads.fill(-1);
     this._seedFounders();
     this._buildSpatialIndex();
+    this._rebuildClusters();
   }
 
   _buildWorldGenome() {
@@ -107,76 +201,108 @@ export class ParticleWorld {
       profile: this.profileKey,
       law: this.profile.law,
       regeneration: this.profile.regeneration * (0.9 + this.rngWorld() * 0.2),
-      cohesion: 0.78 + this.rngWorld() * 0.42,
-      friction: 0.88 + this.rngWorld() * 0.045,
-      signalDecay: 0.91 + this.rngWorld() * 0.055,
+      friction: 0.92 + this.rngWorld() * 0.03,
+      signalDecay: 0.90 + this.rngWorld() * 0.07,
+      interactionStrength: 0.095 + this.rngWorld() * 0.035,
       mutationRate: this.mutationRate,
+      reactionRate: 0.0045 + this.rngWorld() * 0.0035,
       target: this.target,
     };
   }
 
   _seedFounders() {
-    const genomes = this.bank.createFounders(4);
-    const centres = this.profile.law === 'oasis' && this.oases.length >= 4
-      ? this.oases.slice(0, 4).map(({ x, y }) => ({ x, y }))
-      : [
-        { x: this.width * 0.22, y: this.height * 0.24 },
-        { x: this.width * 0.73, y: this.height * 0.22 },
-        { x: this.width * 0.27, y: this.height * 0.75 },
-        { x: this.width * 0.74, y: this.height * 0.74 },
-      ];
-
-    for (let g = 0; g < genomes.length; g += 1) {
-      const genomeId = genomes[g];
-      const biasBase = genomeId * 4;
-      for (let k = 0; k < 4; k += 1) this.organismRoleBias[biasBase + k] = 0.12 + this.rng() * 0.53;
-      // Each founder starts with a different regulatory temperament, not merely a different paint colour.
-      this.organismRoleBias[biasBase + (g % 4)] = 0.62 + this.rng() * 0.2;
-      const centre = centres[g];
-      const initialCount = 7 + (g % 2) * 2;
-      for (let c = 0; c < initialCount; c += 1) {
-        const angle = c * 2.399963229728653 + g * 0.73;
-        const radius = c === 0 ? 0 : 7.2 + (c % 3) * 2.7;
-        const x = centre.x + Math.cos(angle) * radius;
-        const y = centre.y + Math.sin(angle) * radius;
-        this._addParticle(x, y, genomeId, g + 1, 7.0 + this.rng() * 0.55, angle + Math.PI * 0.5);
-      }
-      this.organismParent[g + 1] = 0;
-      this.organismBornAt[g + 1] = 0;
+    const founders = this.bank.createFounders(PHENOTYPE_COUNT);
+    const founderOrder = new Uint8Array(this.initialPopulation);
+    for (let i = 0; i < founderOrder.length; i += 1) founderOrder[i] = i % founders.length;
+    // Shuffle founder genomes independently of positions. Every lineage begins
+    // scattered throughout the whole world, like a Particle Life experiment.
+    for (let i = founderOrder.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(this.rng() * (i + 1));
+      const value = founderOrder[i]; founderOrder[i] = founderOrder[j]; founderOrder[j] = value;
     }
-    this.nextOrganismId = 5;
+    for (let i = 0; i < this.initialPopulation; i += 1) {
+      const genomeId = founders[founderOrder[i]];
+      const x = this.rng() * this.width;
+      const y = this.rng() * this.height;
+      const index = this._addParticle(
+        x, y, genomeId, 7.1 + this.rng() * 0.5, this.rng() * TAU, -1, 0,
+      );
+      // Tiny independent chemical fluctuations replace the old five maternal
+      // gradients. Interactions and diffusion must create spatial patterns.
+      this.chemA[index] = 0.5 + (this.rng() - 0.5) * 0.16;
+      this.chemB[index] = 0.5 + (this.rng() - 0.5) * 0.16;
+    }
     this.bank.beginTick(this.genomeId.subarray(0, this.count));
-    this._countOrganisms();
     this.population = this.count;
   }
 
-  _addParticle(x, y, genomeId, organismId, energy, direction = 0, parentIndex = -1) {
-    if (this.count >= this.capacity) return -1;
-    const i = this.count++;
+  _addParticle(x, y, genomeId, energy, direction = 0, parentIndex = -1, initialPhenotype = 0) {
+    let i;
+    if (this.freeCount > 0) i = this.freeSlots[--this.freeCount];
+    else if (this.count < this.capacity) i = this.count++;
+    else return -1;
+
     this.x[i] = wrap(x, this.width);
     this.y[i] = wrap(y, this.height);
-    this.vx[i] = parentIndex >= 0 ? this.vx[parentIndex] * 0.6 + Math.cos(direction) * 0.12 : Math.cos(direction) * 0.2;
-    this.vy[i] = parentIndex >= 0 ? this.vy[parentIndex] * 0.6 + Math.sin(direction) * 0.12 : Math.sin(direction) * 0.2;
+    this.heading[i] = wrapAngle(parentIndex >= 0 ? this.heading[parentIndex] + (this.rng() - 0.5) * 0.8 : direction);
+    this.headingCos[i] = Math.cos(this.heading[i]);
+    this.headingSin[i] = Math.sin(this.heading[i]);
+    this.vx[i] = parentIndex >= 0 ? this.vx[parentIndex] * 0.45 + Math.cos(direction) * 0.08 : Math.cos(direction) * 0.035;
+    this.vy[i] = parentIndex >= 0 ? this.vy[parentIndex] * 0.45 + Math.sin(direction) * 0.08 : Math.sin(direction) * 0.035;
     this.energy[i] = energy;
-    this.signal[i] = parentIndex >= 0 ? this.signal[parentIndex] * 0.5 : 0.06;
+    this.reserve[i] = parentIndex >= 0 ? this.reserve[parentIndex] * 0.22 : 0;
+    this.damage[i] = 0;
+    this.nextDamage[i] = 0;
+    this.attackPressure[i] = 0;
+    this.attackStrength[i] = 0;
+    this.attackSource[i] = -1;
+    this.predationGain[i] = 0;
+    this.enzymeActivity[i] = parentIndex >= 0 ? this.enzymeActivity[parentIndex] * 0.82
+      : this.bank.traits[genomeId * TRAIT_COUNT + TRAIT.PREDATION] * 0.50;
+    this.nextEnzymeActivity[i] = this.enzymeActivity[i];
+    this.resourceAtCell[i] = this._sampleGrid(this.soilResource, this.x[i], this.y[i]);
+    this.temperatureAtCell[i] = this._sampleGrid(this.temperatureField, this.x[i], this.y[i]);
+    this.lightAtCell[i] = this._sampleGrid(this.lightField, this.x[i], this.y[i]);
+    this.moistureAtCell[i] = this._sampleGrid(this.soilMoisture, this.x[i], this.y[i]);
+    this.signal[i] = parentIndex >= 0 ? this.signal[parentIndex] * 0.45 : 0.04;
+    this.chemA[i] = parentIndex >= 0 ? this.chemA[parentIndex] * 0.9 : 0.48 + this.rng() * 0.08;
+    this.chemB[i] = parentIndex >= 0 ? this.chemB[parentIndex] * 0.9 : 0.42 + this.rng() * 0.08;
+    this.memoryA[i] = parentIndex >= 0
+      ? clamp(this.memoryA[parentIndex] * 0.94 + (this.rng() - 0.5) * 0.025, 0, 1)
+      : 0.48 + (this.rng() - 0.5) * 0.08;
+    this.memoryB[i] = parentIndex >= 0
+      ? clamp(this.memoryB[parentIndex] * 0.94 + (this.rng() - 0.5) * 0.025, 0, 1)
+      : 0.48 + (this.rng() - 0.5) * 0.08;
+    this.adhesionState[i] = parentIndex >= 0 ? this.adhesionState[parentIndex] : 0.5;
+    this.polarity[i] = parentIndex >= 0 ? this.polarity[parentIndex] : (this.rng() - 0.5) * 0.12;
     this.genomeId[i] = genomeId;
-    this.organismId[i] = organismId;
     this.alive[i] = 1;
-    this.role[i] = PARTICLE_ROLES.CORE;
     this.age[i] = 0;
-    this.nextDivisionTick[i] = this.tick + (parentIndex >= 0 ? 180 : 90);
+    this.nextDivisionTick[i] = this.tick + (parentIndex >= 0 ? 160 : 60);
+
+    const base = phenotypeOffset(i);
     if (parentIndex >= 0) {
-      const source = parentIndex * 5;
-      const target = i * 5;
-      for (let k = 0; k < 5; k += 1) this.roleExpression[target + k] = this.roleExpression[source + k] * 0.88;
+      const parentBase = phenotypeOffset(parentIndex);
+      for (let k = 0; k < PHENOTYPE_COUNT; k += 1) {
+        this.phenotypeExpression[base + k] = this.phenotypeExpression[parentBase + k];
+      }
+      this.phenotype[i] = this.phenotype[parentIndex];
     } else {
-      const target = i * 5;
-      const bias = genomeId * 4;
-      this.roleExpression[target] = 0.28;
-      this.roleExpression[target + PARTICLE_ROLES.HARVESTER] = 0.10 + this.organismRoleBias[bias + 1] * 0.16;
-      this.roleExpression[target + PARTICLE_ROLES.MEMBRANE] = 0.10 + this.organismRoleBias[bias] * 0.16;
-      this.roleExpression[target + PARTICLE_ROLES.MOTOR] = 0.10 + this.organismRoleBias[bias + 2] * 0.16;
-      this.roleExpression[target + PARTICLE_ROLES.REPRODUCTIVE] = 0.08 + this.organismRoleBias[bias + 3] * 0.16;
+      // Protocells begin chemically equivalent but not numerically identical.
+      // Tiny inherited-state fluctuations seed spontaneous symmetry breaking;
+      // spatial context, not a founder role, decides the eventual phenotype.
+      let sum = 0;
+      for (let k = 0; k < PHENOTYPE_COUNT; k += 1) {
+        const value = 0.2 + (this.rng() - 0.5) * 0.055;
+        this.phenotypeExpression[base + k] = value;
+        sum += value;
+      }
+      let best = 0;
+      for (let k = 0; k < PHENOTYPE_COUNT; k += 1) {
+        this.phenotypeExpression[base + k] /= sum;
+        if (this.phenotypeExpression[base + k] > this.phenotypeExpression[base + best]) best = k;
+      }
+      this.phenotype[i] = best;
     }
     return i;
   }
@@ -191,40 +317,175 @@ export class ParticleWorld {
   }
 
   _sampleNutrient(x, y) {
+    return this._sampleNutrientGradient(x, y, this.gradientScratch);
+  }
+
+  _sampleBaseNutrientGradient(x, y, gradient) {
     const nx = x / this.width;
     const ny = y / this.height;
     let value;
+    let gx = 0;
+    let gy = 0;
     if (this.profile.law === 'uniform') {
-      value = 0.56 + 0.14 * Math.sin(nx * 6.4 + 0.3) * Math.cos(ny * 5.1 - 0.7)
-        + 0.07 * Math.sin(nx * 15.1 + ny * 8.3 + 0.8);
+      const a = nx * 6.4 + 0.3;
+      const b = ny * 5.1 - 0.7;
+      const c = nx * 15.1 + ny * 8.3 + 0.8;
+      const sa = Math.sin(a); const ca = Math.cos(a);
+      const sb = Math.sin(b); const cb = Math.cos(b);
+      const sc = Math.sin(c); const cc = Math.cos(c);
+      value = 0.56 + 0.14 * sa * cb + 0.07 * sc;
+      gx = (0.14 * 6.4 * ca * cb + 0.07 * 15.1 * cc) / this.width;
+      gy = (-0.14 * 5.1 * sa * sb + 0.07 * 8.3 * cc) / this.height;
     } else if (this.profile.law === 'oasis') {
-      value = 0.10;
+      value = 0.42;
       for (const oasis of this.oases) {
         const dx = deltaWrapped(x - oasis.x, this.width);
         const dy = deltaWrapped(y - oasis.y, this.height);
-        value += oasis.strength * 0.42 * Math.exp(-(dx * dx + dy * dy) / (oasis.radius * oasis.radius * 1.9));
+        const denom = oasis.radius * oasis.radius * 1.9;
+        const contribution = oasis.strength * 0.42 * Math.exp(-(dx * dx + dy * dy) / denom);
+        value += contribution;
+        const slope = -2 * contribution / denom;
+        gx += slope * dx;
+        gy += slope * dy;
       }
     } else if (this.profile.law === 'tidal') {
-      const wave = 0.5 + 0.5 * Math.sin(nx * TAU * 2.1 - this.tick * 0.009 + Math.sin(ny * 7) * 0.6);
-      value = 0.18 + wave * 0.82;
+      const phase = nx * TAU * 2.1 - this.tick * 0.009 + Math.sin(ny * 7) * 0.6;
+      const wave = Math.sin(phase);
+      value = 0.18 + (wave + 1) * 0.41;
+      const slope = 0.41 * Math.cos(phase);
+      gx = slope * TAU * 2.1 / this.width;
+      gy = slope * Math.cos(ny * 7) * 4.2 / this.height;
     } else {
-      const wave = 0.5 + 0.5 * Math.sin(nx * 18 + Math.sin(ny * 9 + this.tick * 0.002) * 2.2)
-        * Math.cos(ny * 14 - this.tick * 0.003);
-      value = 0.16 + wave * 0.84;
+      const phaseA = nx * 18 + Math.sin(ny * 9 + this.tick * 0.002) * 2.2;
+      const phaseB = ny * 14 - this.tick * 0.003;
+      const sa = Math.sin(phaseA); const ca = Math.cos(phaseA);
+      const sb = Math.sin(phaseB); const cb = Math.cos(phaseB);
+      value = 0.16 + 0.42 * (1 + sa * cb);
+      gx = 0.42 * ca * 18 * cb / this.width;
+      gy = 0.42 * (ca * Math.cos(ny * 9 + this.tick * 0.002) * 19.8 * cb
+        - sa * sb * 14) / this.height;
     }
+    const scaled = value * this.worldGenome.regeneration;
+    if (scaled <= 0.025 || scaled >= 1.12) {
+      gradient[0] = 0; gradient[1] = 0;
+      return clamp(scaled, 0.025, 1.12);
+    }
+    gradient[0] = gx * this.worldGenome.regeneration;
+    gradient[1] = gy * this.worldGenome.regeneration;
+    return scaled;
+  }
+
+  _initializeEnvironment() {
+    const cols = this.soilCols;
+    const rows = this.soilRows;
+    const phase = this.rngWorld() * TAU;
+    for (let row = 0; row < rows; row += 1) {
+      const ny = (row + 0.5) / rows;
+      for (let col = 0; col < cols; col += 1) {
+        const nx = (col + 0.5) / cols;
+        const index = row * cols + col;
+        const x = nx * this.width;
+        const y = ny * this.height;
+        const base = this._sampleBaseNutrientGradient(x, y, this.gradientScratch);
+        const geologicalPatch = 0.84
+          + 0.12 * Math.sin(nx * TAU * 3.1 + phase)
+          + 0.10 * Math.cos(ny * TAU * 2.7 - phase * 0.7)
+          + (this.rngWorld() - 0.5) * 0.10;
+        const capacity = clamp(base * geologicalPatch, 0.12, 1.28);
+        this.soilCapacity[index] = capacity;
+        this.soilResource[index] = capacity * (0.72 + this.rngWorld() * 0.18);
+        const moisturePattern = 0.5
+          + 0.22 * Math.sin(nx * TAU * 1.15 + phase)
+          + 0.16 * Math.cos(ny * TAU * 1.55 - phase * 0.7)
+          + (this.rngWorld() - 0.5) * 0.18;
+        this.soilMoisture[index] = clamp(moisturePattern, 0.04, 1);
+        const climatePattern = 0.48
+          + 0.21 * Math.sin(nx * TAU * 1.1 + phase * 0.6)
+          + 0.15 * Math.cos(ny * TAU * 1.4 - phase)
+          + 0.10 * Math.sin((nx + ny) * TAU * 2.2 + phase)
+          + (this.rngWorld() - 0.5) * 0.12;
+        this.temperatureField[index] = 7 + clamp(climatePattern, 0, 1) * 32;
+        const sunlight = 0.52
+          + 0.23 * Math.sin(nx * TAU * 1.3 + phase)
+          + 0.18 * Math.cos(ny * TAU * 0.8 - phase * 0.4)
+          + (this.rngWorld() - 0.5) * 0.12;
+        this.lightField[index] = clamp(sunlight, 0.04, 1);
+      }
+    }
+    this.nextSoilResource.set(this.soilResource);
+  }
+
+  _sampleGrid(field, x, y, gradient = null) {
+    const gx = wrap(x, this.width) / this.soilCellWidth;
+    const gy = wrap(y, this.height) / this.soilCellHeight;
+    const rawCol = Math.floor(gx);
+    const rawRow = Math.floor(gy);
+    const col0 = rawCol % this.soilCols;
+    const row0 = rawRow % this.soilRows;
+    const col1 = (col0 + 1) % this.soilCols;
+    const row1 = (row0 + 1) % this.soilRows;
+    const tx = gx - rawCol;
+    const ty = gy - rawRow;
+    const index00 = row0 * this.soilCols + col0;
+    const index10 = row0 * this.soilCols + col1;
+    const index01 = row1 * this.soilCols + col0;
+    const index11 = row1 * this.soilCols + col1;
+    const v00 = field[index00];
+    const v10 = field[index10];
+    const v01 = field[index01];
+    const v11 = field[index11];
+    const top = v00 + (v10 - v00) * tx;
+    const bottom = v01 + (v11 - v01) * tx;
+    if (gradient) {
+      gradient[0] = ((v10 - v00) * (1 - ty) + (v11 - v01) * ty) / this.soilCellWidth;
+      gradient[1] = ((v01 - v00) * (1 - tx) + (v11 - v10) * tx) / this.soilCellHeight;
+    }
+    return top + (bottom - top) * ty;
+  }
+
+  _sampleNutrientGradient(x, y, gradient) {
+    let value = this._sampleGrid(this.soilResource, x, y, gradient);
     if (this.mode === 'directed') {
       const dx = deltaWrapped(x - this.target.x, this.width);
       const dy = deltaWrapped(y - this.target.y, this.height);
-      value += 0.65 * Math.exp(-(dx * dx + dy * dy) / (this.target.radius * this.target.radius));
+      const radiusSq = this.target.radius * this.target.radius;
+      const contribution = 0.65 * Math.exp(-(dx * dx + dy * dy) / radiusSq);
+      value += contribution;
+      const slope = -2 * contribution / radiusSq;
+      gradient[0] += slope * dx;
+      gradient[1] += slope * dy;
     }
-    return clamp(value * this.worldGenome.regeneration, 0.025, 1.12);
+    return clamp(value, 0.02, 1.35);
   }
 
-  _nutrientGradient(x, y) {
-    const h = 8;
-    const gx = this._sampleNutrient(wrap(x + h, this.width), y) - this._sampleNutrient(wrap(x - h, this.width), y);
-    const gy = this._sampleNutrient(x, wrap(y + h, this.height)) - this._sampleNutrient(x, wrap(y - h, this.height));
-    return [gx / (2 * h), gy / (2 * h)];
+  _stepEnvironment() {
+    const cols = this.soilCols;
+    const rows = this.soilRows;
+    const resource = this.soilResource;
+    const next = this.nextSoilResource;
+    const capacity = this.soilCapacity;
+    const moisture = this.soilMoisture;
+    const drain = this.soilDrain;
+    for (let row = 0; row < rows; row += 1) {
+      const rowUp = (row > 0 ? row - 1 : rows - 1) * cols;
+      const rowDown = (row + 1 < rows ? row + 1 : 0) * cols;
+      const rowBase = row * cols;
+      for (let col = 0; col < cols; col += 1) {
+        const left = col > 0 ? col - 1 : cols - 1;
+        const right = col + 1 < cols ? col + 1 : 0;
+        const index = rowBase + col;
+        const current = resource[index];
+        const neighbourMean = (resource[rowBase + left] + resource[rowBase + right]
+          + resource[rowUp + col] + resource[rowDown + col]) * 0.25;
+        const diffusion = (neighbourMean - current) * 0.006;
+        const regeneration = (capacity[index] - current)
+          * (0.00065 + moisture[index] * 0.0009) * this.worldGenome.regeneration;
+        next[index] = clamp(current - drain[index] + diffusion + regeneration, 0.015, capacity[index]);
+      }
+    }
+    this.soilResource = next;
+    this.nextSoilResource = resource;
+    this.soilDrain.fill(0);
   }
 
   _bucketIndex(x, y) {
@@ -243,13 +504,17 @@ export class ParticleWorld {
     }
   }
 
-  _forNearby(x, y, callback) {
+  _forNearby(x, y, callback, range = INTERACTION_RANGE) {
     const bx = Math.floor(wrap(x, this.width) / HASH_CELL_SIZE);
     const by = Math.floor(wrap(y, this.height) / HASH_CELL_SIZE);
-    for (let oy = -HASH_RANGE; oy <= HASH_RANGE; oy += 1) {
-      const row = (by + oy + this.hashRows) % this.hashRows;
-      for (let ox = -HASH_RANGE; ox <= HASH_RANGE; ox += 1) {
-        const col = (bx + ox + this.hashCols) % this.hashCols;
+    for (let oy = -range; oy <= range; oy += 1) {
+      let row = by + oy;
+      if (row < 0) row += this.hashRows;
+      else if (row >= this.hashRows) row -= this.hashRows;
+      for (let ox = -range; ox <= range; ox += 1) {
+        let col = bx + ox;
+        if (col < 0) col += this.hashCols;
+        else if (col >= this.hashCols) col -= this.hashCols;
         let j = this.hashHeads[row * this.hashCols + col];
         while (j >= 0) {
           callback(j);
@@ -259,184 +524,674 @@ export class ParticleWorld {
     }
   }
 
-  _mutateGenome(parentGenome, parentIndex) {
-    const rng = createRng(mix32(hashCell(this.seed, this.tick, parentIndex, 0x9e3779b9)));
-    const childGenome = this.bank.mutate(parentGenome, rng, this.mutationRate);
-    if (childGenome === parentGenome) return childGenome;
-    const source = parentGenome * 4;
-    const target = childGenome * 4;
-    for (let k = 0; k < 4; k += 1) {
-      this.organismRoleBias[target + k] = clamp(this.organismRoleBias[source + k] + (rng() - 0.5) * 0.12, 0.04, 0.92);
-    }
-    return childGenome;
+  _insertIntoSpatialIndex(index) {
+    const bucket = this._bucketIndex(this.x[index], this.y[index]);
+    this.hashNext[index] = this.hashHeads[bucket];
+    this.hashHeads[bucket] = index;
   }
 
-  _nextOrganismId(parentId) {
-    for (let attempts = 0; attempts < this.capacity; attempts += 1) {
-      const id = this.nextOrganismId;
-      this.nextOrganismId = id >= this.capacity ? 1 : id + 1;
-      if (this.organismCounts[id] === 0) {
-        this.organismParent[id] = parentId;
-        this.organismBornAt[id] = this.tick;
-        return id;
+  _resolveCellCollisions(iterations = 4) {
+    // Sequential position-based dynamics over the neighbour pairs already
+    // discovered by the force loop. No second spatial search is required.
+    const minDistanceSq = CONTACT_DIAMETER * CONTACT_DIAMETER;
+    const minDistance = CONTACT_DIAMETER;
+    const xs = this.x; const ys = this.y;
+    const pairA = this.pairA; const pairB = this.pairB;
+    const alive = this.alive;
+    for (let pass = 0; pass < iterations; pass += 1) {
+      let contacts = 0;
+      for (let p = 0; p < this.pairCount; p += 1) {
+        const i = pairA[p]; const j = pairB[p];
+        if (!alive[i] || !alive[j]) continue;
+        let dx = deltaWrapped(xs[j] - xs[i], this.width);
+        let dy = deltaWrapped(ys[j] - ys[i], this.height);
+        const distanceSq = dx * dx + dy * dy;
+        if (distanceSq >= minDistanceSq) continue;
+        let distance;
+        if (distanceSq < 1e-8) {
+          const angle = (hashCell(this.seed, this.tick, i, j) / 4294967296) * TAU;
+          dx = Math.cos(angle); dy = Math.sin(angle); distance = 0;
+        } else {
+          distance = Math.sqrt(distanceSq);
+          dx /= distance; dy /= distance;
+        }
+        // Equal-mass position correction: split the overlap between cells
+        // without the old >100% overshoot that caused dense-body jitter.
+        const correction = (minDistance - distance) * 0.5;
+        const cx = dx * correction; const cy = dy * correction;
+        xs[i] = wrap(xs[i] - cx, this.width); ys[i] = wrap(ys[i] - cy, this.height);
+        xs[j] = wrap(xs[j] + cx, this.width); ys[j] = wrap(ys[j] + cy, this.height);
+        this.vx[i] -= cx * 0.12; this.vy[i] -= cy * 0.12;
+        this.vx[j] += cx * 0.12; this.vy[j] += cy * 0.12;
+        contacts += 1;
       }
+      if (!contacts) break;
     }
-    return 0;
+    this._buildSpatialIndex();
   }
 
-  step() {
+  _rebuildClusters() {
     const count = this.count;
-    this.bank.beginTick(this.genomeId.subarray(0, count));
-    this._buildSpatialIndex();
-    this.fx.fill(0, 0, count); this.fy.fill(0, 0, count);
-    this.neighborCount.fill(0, 0, count); this.sameNeighborCount.fill(0, 0, count);
-    this.neighborSectorMask.fill(0, 0, count);
-    this.localSignal.fill(0, 0, count);
+    const parent = this.clusterParent;
+    const weight = this.clusterWeight;
+    this.clusterId.fill(0, 0, count);
+    this.clusterSizes.fill(0, 0, count);
     this.bondCount = 0;
-    this.nearbyPairs = 0;
 
     for (let i = 0; i < count; i += 1) {
+      if (this.alive[i]) {
+        parent[i] = i;
+        weight[i] = 1;
+      } else {
+        parent[i] = -1;
+        weight[i] = 0;
+      }
+    }
+
+    const linkSq = CLUSTER_LINK_DISTANCE * CLUSTER_LINK_DISTANCE;
+    const cols = this.hashCols;
+    const rows = this.hashRows;
+    const heads = this.hashHeads;
+    const next = this.hashNext;
+    const xs = this.x;
+    const ys = this.y;
+    const alive = this.alive;
+    const bondA = this.bondA;
+    const bondB = this.bondB;
+    const bondLimit = bondA.length;
+
+    // Scan each nearby pair once. The old connected-component flood fill
+    // walked 49 buckets per visited cell; this needs only 25 and uses union-find.
+    for (let i = 0; i < count; i += 1) {
+      if (!alive[i]) continue;
+      const bx = Math.floor(xs[i] / HASH_CELL_SIZE);
+      const by = Math.floor(ys[i] / HASH_CELL_SIZE);
+      for (let oy = -CLUSTER_RANGE; oy <= CLUSTER_RANGE; oy += 1) {
+        let row = by + oy;
+        if (row < 0) row += rows;
+        else if (row >= rows) row -= rows;
+        for (let ox = -CLUSTER_RANGE; ox <= CLUSTER_RANGE; ox += 1) {
+          let col = bx + ox;
+          if (col < 0) col += cols;
+          else if (col >= cols) col -= cols;
+          let j = heads[row * cols + col];
+          while (j >= 0) {
+            if (j > i && alive[j]) {
+              const dx = deltaWrapped(xs[j] - xs[i], this.width);
+              const dy = deltaWrapped(ys[j] - ys[i], this.height);
+              if (dx * dx + dy * dy <= linkSq) {
+                let rootA = i;
+                while (parent[rootA] !== rootA) {
+                  parent[rootA] = parent[parent[rootA]];
+                  rootA = parent[rootA];
+                }
+                let rootB = j;
+                while (parent[rootB] !== rootB) {
+                  parent[rootB] = parent[parent[rootB]];
+                  rootB = parent[rootB];
+                }
+                if (rootA !== rootB) {
+                  if (weight[rootA] < weight[rootB] || (weight[rootA] === weight[rootB] && rootA > rootB)) {
+                    const temp = rootA; rootA = rootB; rootB = temp;
+                  }
+                  parent[rootB] = rootA;
+                  weight[rootA] += weight[rootB];
+                }
+                // Keep a deterministic, representative subset of bonds for
+                // drawing; component topology does not depend on this list.
+                if (bondLimit > this.bondCount && ((i * 3 + j * 7) & 3) === 0) {
+                  bondA[this.bondCount] = i;
+                  bondB[this.bondCount] = j;
+                  this.bondCount += 1;
+                }
+              }
+            }
+            j = next[j];
+          }
+        }
+      }
+    }
+
+    let clusters = 0;
+    let multicellular = 0;
+    let largest = 0;
+    for (let i = 0; i < count; i += 1) {
+      if (!alive[i]) continue;
+      let root = i;
+      while (parent[root] !== root) {
+        parent[root] = parent[parent[root]];
+        root = parent[root];
+      }
+      this.clusterId[i] = root + 1;
+      this.clusterSizes[root] += 1;
+    }
+    for (let i = 0; i < count; i += 1) {
+      const size = this.clusterSizes[i];
+      if (!size) continue;
+      clusters += 1;
+      if (size > 1) multicellular += 1;
+      if (size > largest) largest = size;
+    }
+    this.clusterCount = clusters;
+    this.multicellularCount = multicellular;
+    this.largestCluster = largest;
+  }
+
+  _mutateGenome(parentGenome, parentIndex) {
+    const rng = createRng(mix32(hashCell(this.seed, this.tick, parentIndex, 0x9e3779b9)));
+    return this.bank.mutate(parentGenome, rng, this.mutationRate);
+  }
+
+  step({ refreshClusters = true } = {}) {
+    const count = this.count;
+    this.fx.fill(0, 0, count);
+    this.fy.fill(0, 0, count);
+    this.neighborCount.fill(0, 0, count);
+    this.neighborWeight.fill(0, 0, count);
+    this.neighborPhenotype.fill(0, 0, count * PHENOTYPE_COUNT);
+    this.localSignal.fill(0, 0, count);
+    this.signalGradientX.fill(0, 0, count);
+    this.signalGradientY.fill(0, 0, count);
+    this.localChemA.fill(0, 0, count);
+    this.localChemB.fill(0, 0, count);
+    this.bondCount = 0;
+    this.nearbyPairs = 0;
+    this.pairCount = 0;
+    this.pairOverflow = false;
+    this.attackPressure.fill(0, 0, count);
+    this.attackStrength.fill(0, 0, count);
+    this.huntX.fill(0, 0, count);
+    this.huntY.fill(0, 0, count);
+    this.attackSource.fill(-1, 0, count);
+    this.predationGain.fill(0, 0, count);
+
+    const interactions = this.bank.interactions;
+    const traits = this.bank.traits;
+    const expression = this.phenotypeExpression;
+    const genomes = this.genomeId;
+    const polarityX = this.polarityX;
+    const polarityY = this.polarityY;
+    const neighborPhenotype = this.neighborPhenotype;
+    const neighborWeight = this.neighborWeight;
+    const localSignal = this.localSignal;
+    const localChemA = this.localChemA;
+    const localChemB = this.localChemB;
+    const cellSignal = this.signal;
+    const cellChemA = this.chemA;
+    const cellChemB = this.chemB;
+    const interactionStrength = this.worldGenome.interactionStrength;
+
+    // Collapse each cell's 5x5 matrix across its current expression once.
+    // The pair hot loop then needs two five-term dot products, not 50 products.
+    for (let i = 0; i < count; i += 1) {
       if (!this.alive[i]) continue;
-      const organism = this.organismId[i];
-      const xi = this.x[i]; const yi = this.y[i];
-      this._forNearby(xi, yi, (j) => {
-        if (j <= i || !this.alive[j]) return;
-        let dx = deltaWrapped(this.x[j] - xi, this.width);
-        let dy = deltaWrapped(this.y[j] - yi, this.height);
-        const distanceSq = dx * dx + dy * dy;
-        if (distanceSq > INTERACTION_RADIUS * INTERACTION_RADIUS || distanceSq < 0.0001) return;
-        const distance = Math.sqrt(distanceSq);
-        const same = this.organismId[j] === organism;
-        let magnitude = 0;
-        if (same) {
-          const geneA = this.genomeId[i] * TRAIT_COUNT;
-          const geneB = this.genomeId[j] * TRAIT_COUNT;
-          const adhesion = (this.bank.traits[geneA + 5] + this.bank.traits[geneB + 5]) * 0.5;
-          const membraneA = this.roleExpression[i * 5 + PARTICLE_ROLES.MEMBRANE];
-          const membraneB = this.roleExpression[j * 5 + PARTICLE_ROLES.MEMBRANE];
-          const cohesion = adhesion * (0.72 + (membraneA + membraneB) * 0.28) * this.worldGenome.cohesion;
-          const error = distance - REST_DISTANCE;
-          magnitude = error < 0 ? error * 0.11 : Math.min(error * 0.0085 * cohesion, 0.13);
-          if (distance < 17 && this.bondCount < this.bondA.length) {
-            this.bondA[this.bondCount] = i;
-            this.bondB[this.bondCount] = j;
-            this.bondCount += 1;
-          }
-          if (distance < 19) {
-            this.sameNeighborCount[i] += 1;
-            this.sameNeighborCount[j] += 1;
-            let sector = Math.round(Math.atan2(dy, dx) / (Math.PI / 4));
-            sector = (sector + 8) & 7;
-            this.neighborSectorMask[i] |= (1 << sector);
-            this.neighborSectorMask[j] |= (1 << ((sector + 4) & 7));
-          }
-          this.localSignal[i] += this.signal[j];
-          this.localSignal[j] += this.signal[i];
-        } else if (distance < REST_DISTANCE * 1.04) {
-          magnitude = (distance - REST_DISTANCE * 1.04) * 0.16;
+      const genomeBase = genomes[i] * INTERACTION_COUNT;
+      const traitBase = genomes[i] * TRAIT_COUNT;
+      const expressionBase = phenotypeOffset(i);
+      this.adhesionFactor[i] = (0.74 + traits[traitBase + 5] * 0.42)
+        * (0.78 + this.adhesionState[i] * 0.42);
+      // Compress heading and front/back polarity into a reusable 2D vector.
+      polarityX[i] = this.headingCos[i] * this.polarity[i] * 0.9;
+      polarityY[i] = this.headingSin[i] * this.polarity[i] * 0.9;
+      const responseBase = expressionBase;
+      for (let other = 0; other < PHENOTYPE_COUNT; other += 1) {
+        let response = 0;
+        for (let own = 0; own < PHENOTYPE_COUNT; own += 1) {
+          response += expression[expressionBase + own]
+            * interactions[genomeBase + own * PHENOTYPE_COUNT + other];
         }
-        if (magnitude !== 0) {
-          const nx = dx / distance; const ny = dy / distance;
-          const force = magnitude;
-          this.fx[i] += nx * force; this.fy[i] += ny * force;
-          this.fx[j] -= nx * force; this.fy[j] -= ny * force;
+        this.interactionResponse[responseBase + other] = response;
+      }
+    }
+
+    // Each genome reads the other cell's expressed phenotype mixture. The two
+    // responses are independent: attraction need not be reciprocal.
+    for (let i = 0; i < count; i += 1) {
+      if (!this.alive[i]) continue;
+      const xi = this.x[i];
+      const yi = this.y[i];
+      const bx = Math.floor(xi / HASH_CELL_SIZE);
+      const by = Math.floor(yi / HASH_CELL_SIZE);
+      const exprA = phenotypeOffset(i);
+      const responseA = exprA;
+      const responseScratch = this.interactionResponse;
+      const polarXi = polarityX[i];
+      const polarYi = polarityY[i];
+      for (let oy = -INTERACTION_RANGE; oy <= INTERACTION_RANGE; oy += 1) {
+        let row = by + oy;
+        if (row < 0) row += this.hashRows;
+        else if (row >= this.hashRows) row -= this.hashRows;
+        for (let ox = -INTERACTION_RANGE; ox <= INTERACTION_RANGE; ox += 1) {
+          let col = bx + ox;
+          if (col < 0) col += this.hashCols;
+          else if (col >= this.hashCols) col -= this.hashCols;
+          let j = this.hashHeads[row * this.hashCols + col];
+          while (j >= 0) {
+            if (j > i && this.alive[j]) {
+              const dx = deltaWrapped(this.x[j] - xi, this.width);
+              const dy = deltaWrapped(this.y[j] - yi, this.height);
+              const distanceSq = dx * dx + dy * dy;
+              if (distanceSq <= INTERACTION_RADIUS * INTERACTION_RADIUS) {
+                // Collision PBD needs only pairs close enough to touch after
+                // this tick's maximum relative travel, not every force neighbour
+                // out to the full 30-unit interaction radius.
+                if (distanceSq <= COLLISION_LOOKAHEAD_SQ) {
+                  if (this.pairCount < this.pairCapacity) {
+                    this.pairA[this.pairCount] = i;
+                    this.pairB[this.pairCount] = j;
+                    this.pairCount += 1;
+                  } else this.pairOverflow = true;
+                }
+                let distance;
+                let nx; let ny;
+                if (distanceSq < 1e-8) {
+                  const angle = (hashCell(this.seed, this.tick, i, j) / 4294967296) * TAU;
+                  nx = Math.cos(angle); ny = Math.sin(angle); distance = 0;
+                } else {
+                  distance = Math.sqrt(distanceSq);
+                  nx = dx / distance; ny = dy / distance;
+                }
+                // Contact predation is a quantitative contest, not a predator
+                // class. Hunting investment, flagellar pursuit and secreted
+                // lytic activity compete against the target's membrane defence.
+                if (distance <= PREDATION_RADIUS && genomes[i] !== genomes[j]) {
+                  const traitA = genomes[i] * TRAIT_COUNT;
+                  const traitB = genomes[j] * TRAIT_COUNT;
+                  const predationA = traits[traitA + TRAIT.PREDATION];
+                  const predationB = traits[traitB + TRAIT.PREDATION];
+                  if (predationA > 0.22) {
+                    const pursuit = 0.28 + traits[traitA + TRAIT.FLAGELLA] * 0.72;
+                    const enzyme = 0.42 + this.enzymeActivity[i] * 0.58;
+                    const resistance = 1 - traits[traitB + TRAIT.MEMBRANE] * 0.55;
+                    const preyPreference = 0.25 + (1 - predationB) * 1.15;
+                    const proximity = 1 - distance / PREDATION_RADIUS;
+                    const attack = predationA * pursuit * enzyme * resistance * preyPreference * proximity;
+                    if (attack > 0.05) {
+                      this.attackPressure[j] = Math.min(5, this.attackPressure[j] + attack);
+                      this.huntX[i] += nx * attack;
+                      this.huntY[i] += ny * attack;
+                      if (attack > this.attackStrength[j]) {
+                        this.attackStrength[j] = attack;
+                        this.attackSource[j] = i;
+                      }
+                    }
+                  }
+                  if (predationB > 0.22) {
+                    const pursuit = 0.28 + traits[traitB + TRAIT.FLAGELLA] * 0.72;
+                    const enzyme = 0.42 + this.enzymeActivity[j] * 0.58;
+                    const resistance = 1 - traits[traitA + TRAIT.MEMBRANE] * 0.55;
+                    const preyPreference = 0.25 + (1 - predationA) * 1.15;
+                    const proximity = 1 - distance / PREDATION_RADIUS;
+                    const attack = predationB * pursuit * enzyme * resistance * preyPreference * proximity;
+                    if (attack > 0.05) {
+                      this.attackPressure[i] = Math.min(5, this.attackPressure[i] + attack);
+                      this.huntX[j] -= nx * attack;
+                      this.huntY[j] -= ny * attack;
+                      if (attack > this.attackStrength[i]) {
+                        this.attackStrength[i] = attack;
+                        this.attackSource[i] = j;
+                      }
+                    }
+                  }
+                }
+
+                // A real soft-disc contact law: attraction never wins while
+                // two cell bodies overlap. Positional projection below enforces
+                // the hard minimum distance after integration.
+                let curveT = (distance - CONTACT_DIAMETER) / (INTERACTION_RADIUS - CONTACT_DIAMETER);
+                if (curveT < 0) curveT = 0;
+                else if (curveT > 1) curveT = 1;
+                const curve = 4 * curveT * (1 - curveT);
+                const exprB = phenotypeOffset(j);
+                const responseB = exprB;
+                const otherExpressionA = exprA;
+                // PHENOTYPE_COUNT is fixed at five. Keep the pair's two
+                // response dot-products branch-free and fully unrolled.
+                const forceResponseA = responseScratch[responseA] * expression[exprB]
+                  + responseScratch[responseA + 1] * expression[exprB + 1]
+                  + responseScratch[responseA + 2] * expression[exprB + 2]
+                  + responseScratch[responseA + 3] * expression[exprB + 3]
+                  + responseScratch[responseA + 4] * expression[exprB + 4];
+                const forceResponseB = responseScratch[responseB] * expression[otherExpressionA]
+                  + responseScratch[responseB + 1] * expression[otherExpressionA + 1]
+                  + responseScratch[responseB + 2] * expression[otherExpressionA + 2]
+                  + responseScratch[responseB + 3] * expression[otherExpressionA + 3]
+                  + responseScratch[responseB + 4] * expression[otherExpressionA + 4];
+                const polarA = 1 + polarXi * nx + polarYi * ny;
+                const polarB = 1 - polarityX[j] * nx - polarityY[j] * ny;
+                const adhesiveA = this.adhesionFactor[i];
+                const adhesiveB = this.adhesionFactor[j];
+                // Contact is a hard exclusion state: gene-coded attraction is
+                // suspended until the two rendered cell bodies stop overlapping.
+                let forceA = distance < CONTACT_DIAMETER
+                  ? -1.45
+                  : forceResponseA * interactionStrength * curve * adhesiveA * polarA;
+                let forceB = distance < CONTACT_DIAMETER
+                  ? -1.45
+                  : forceResponseB * interactionStrength * curve * adhesiveB * polarB;
+                // Predatory attraction is not applied to every neighbour.
+                // The selected best target is pursued by the movement layer
+                // below, keeping hunting selective rather than a global glue.
+                if (forceA < -1.45) forceA = -1.45; else if (forceA > 0.48) forceA = 0.48;
+                if (forceB < -1.45) forceB = -1.45; else if (forceB > 0.48) forceB = 0.48;
+                this.fx[i] += nx * forceA;
+                this.fy[i] += ny * forceA;
+                this.fx[j] -= nx * forceB;
+                this.fy[j] -= ny * forceB;
+
+                let weight = 1 - distance / INTERACTION_RADIUS;
+                if (weight < 0.04) weight = 0.04;
+                neighborWeight[i] += weight;
+                neighborWeight[j] += weight;
+                localSignal[i] += cellSignal[j] * weight;
+                localSignal[j] += cellSignal[i] * weight;
+                this.signalGradientX[i] += nx * cellSignal[j] * weight;
+                this.signalGradientY[i] += ny * cellSignal[j] * weight;
+                this.signalGradientX[j] -= nx * cellSignal[i] * weight;
+                this.signalGradientY[j] -= ny * cellSignal[i] * weight;
+                localChemA[i] += cellChemA[j] * weight;
+                localChemA[j] += cellChemA[i] * weight;
+                localChemB[i] += cellChemB[j] * weight;
+                localChemB[j] += cellChemB[i] * weight;
+                const np = neighborPhenotype;
+                np[exprA] += expression[exprB] * weight; np[exprB] += expression[exprA] * weight;
+                np[exprA + 1] += expression[exprB + 1] * weight; np[exprB + 1] += expression[exprA + 1] * weight;
+                np[exprA + 2] += expression[exprB + 2] * weight; np[exprB + 2] += expression[exprA + 2] * weight;
+                np[exprA + 3] += expression[exprB + 3] * weight; np[exprB + 3] += expression[exprA + 3] * weight;
+                np[exprA + 4] += expression[exprB + 4] * weight; np[exprB + 4] += expression[exprA + 4] * weight;
+                this.neighborCount[i] = Math.min(255, this.neighborCount[i] + 1);
+                this.neighborCount[j] = Math.min(255, this.neighborCount[j] + 1);
+                this.nearbyPairs += 1;
+              }
+            }
+            j = this.hashNext[j];
+          }
         }
-        this.neighborCount[i] += 1;
-        this.neighborCount[j] += 1;
-        this.nearbyPairs += 1;
-      });
+      }
     }
 
     this.divisionCount = 0;
     let energyHarvested = 0;
-    let survivors = 0;
     let deaths = 0;
+    let survivors = 0;
+    let phenotypeTransitions = 0;
 
     for (let i = 0; i < count; i += 1) {
       if (!this.alive[i]) {
         this.nextX[i] = this.x[i]; this.nextY[i] = this.y[i];
         this.nextVx[i] = 0; this.nextVy[i] = 0;
-        this.nextEnergy[i] = this.energy[i]; this.nextSignal[i] = this.signal[i];
+        this.nextHeading[i] = this.heading[i];
+        this.nextHeadingCos[i] = this.headingCos[i];
+        this.nextHeadingSin[i] = this.headingSin[i];
+        this.nextEnergy[i] = this.energy[i]; this.nextReserve[i] = this.reserve[i];
+        this.nextDamage[i] = this.damage[i]; this.nextEnzymeActivity[i] = this.enzymeActivity[i];
+        this.nextSignal[i] = this.signal[i];
+        this.nextChemA[i] = this.chemA[i]; this.nextChemB[i] = this.chemB[i];
+        this.nextMemoryA[i] = this.memoryA[i]; this.nextMemoryB[i] = this.memoryB[i];
+        this.nextAdhesionState[i] = this.adhesionState[i];
+        this.nextPolarity[i] = this.polarity[i];
         continue;
       }
-      const genomeId = this.genomeId[i];
-      const trait = genomeId * TRAIT_COUNT;
-      const bias = genomeId * 4;
-      const expression = i * 5;
-      const resource = this._sampleNutrient(this.x[i], this.y[i]);
-      const [gradientX, gradientY] = this._nutrientGradient(this.x[i], this.y[i]);
+
+      const genome = genomes[i];
+      const trait = genome * TRAIT_COUNT;
+      const resource = this._sampleNutrientGradient(this.x[i], this.y[i], this.gradientScratch);
+      const temperature = this._sampleGrid(this.temperatureField, this.x[i], this.y[i]);
+      const light = this._sampleGrid(this.lightField, this.x[i], this.y[i]);
+      const moisture = this._sampleGrid(this.soilMoisture, this.x[i], this.y[i]);
+      const neighbourWeight = this.neighborWeight[i];
+      const expressionBase = phenotypeOffset(i);
+      const neighbourMixBase = expressionBase;
+      const neighbourChemA = neighbourWeight > 0 ? this.localChemA[i] / neighbourWeight : this.chemA[i];
+      const neighbourChemB = neighbourWeight > 0 ? this.localChemB[i] / neighbourWeight : this.chemB[i];
+      const localSignal = neighbourWeight > 0 ? this.localSignal[i] / neighbourWeight : 0;
+      const divisionThreshold = traits[trait + TRAIT.DIVISION];
+      const energyRatio = (this.energy[i] + this.reserve[i] * 0.42) / divisionThreshold;
       this.resourceAtCell[i] = resource;
-      this.gradientX[i] = gradientX; this.gradientY[i] = gradientY;
-      const gradientMagnitude = Math.min(1, Math.hypot(gradientX, gradientY) * 28);
-      const mask = this.neighborSectorMask[i];
-      let exposedSectors = 0;
-      for (let bit = 0; bit < 8; bit += 1) exposedSectors += (mask >> bit) & 1;
-      const surface = 1 - exposedSectors / 8;
-      const energyRatio = this.energy[i] / this.bank.traits[trait + 1];
-      const localSignal = this.sameNeighborCount[i] > 0 ? this.localSignal[i] / this.sameNeighborCount[i] : 0;
-      const organismSize = this.organismCounts[this.organismId[i]] || 1;
-      const membraneBias = this.organismRoleBias[bias];
-      const harvesterBias = this.organismRoleBias[bias + 1];
-      const motorBias = this.organismRoleBias[bias + 2];
-      const reproductiveBias = this.organismRoleBias[bias + 3];
-      const targets = [
-        clamp(0.16 + (1 - surface) * 0.62 - resource * 0.02, 0.04, 0.84),
-        clamp(0.08 + harvesterBias * 0.55 + resource * 0.22 + surface * 0.12 + clamp(0.95 - energyRatio, 0, 0.5) * 0.16, 0.04, 0.96),
-        clamp(0.05 + membraneBias * 0.52 + surface * 0.42, 0.03, 0.96),
-        clamp(0.06 + motorBias * 0.72 + gradientMagnitude * 0.72 + localSignal * 0.12, 0.02, 0.98),
-        clamp(0.05 + reproductiveBias * 0.42 + clamp((energyRatio - 1.0) * 0.55, 0, 0.34) + Math.min(0.12, organismSize * 0.002), 0.02, 0.94),
-      ];
-      let bestRole = 0;
-      let bestExpression = -1;
-      for (let role = 0; role < 5; role += 1) {
-        const current = this.roleExpression[expression + role];
-        const next = current + (targets[role] - current) * 0.2;
-        this.roleExpression[expression + role] = next;
-        if (next > bestExpression) { bestExpression = next; bestRole = role; }
+      this.temperatureAtCell[i] = temperature;
+      this.lightAtCell[i] = light;
+      this.moistureAtCell[i] = moisture;
+
+      this.inputs[0] = clamp(energyRatio / 1.8, 0, 1) * 2 - 1;
+      this.inputs[1] = clamp(resource, 0, 1) * 2 - 1;
+      this.inputs[2] = clamp((this.chemA[i] * 0.38 + neighbourChemA * 0.62), 0, 1) * 2 - 1;
+      this.inputs[3] = clamp((this.chemB[i] * 0.38 + neighbourChemB * 0.62), 0, 1) * 2 - 1;
+      this.inputs[4] = clamp(localSignal * 12, 0, 1) * 2 - 1;
+      this.inputs[5] = clamp(this.neighborCount[i] / 14, 0, 1) * 2 - 1;
+      for (let k = 0; k < PHENOTYPE_COUNT; k += 1) {
+        const ownMix = this.phenotypeExpression[expressionBase + k];
+        const neighbourMix = neighbourWeight > 0 ? this.neighborPhenotype[neighbourMixBase + k] / neighbourWeight : ownMix;
+        this.inputs[6 + k] = clamp(neighbourMix, 0, 1) * 2 - 1;
       }
-      this.role[i] = bestRole;
+      this.inputs[11] = this.memoryA[i] * 2 - 1;
+      this.inputs[12] = this.memoryB[i] * 2 - 1;
+      this.inputs[13] = clamp((temperature - 23) / 17, -1, 1);
+      this.inputs[14] = clamp(resource * 2 - 1, -1, 1);
+      this.inputs[15] = light * 2 - 1;
+      this.inputs[16] = this.damage[i] * 2 - 1;
 
-      const harvestExpression = this.roleExpression[expression + PARTICLE_ROLES.HARVESTER];
-      const motorExpression = this.roleExpression[expression + PARTICLE_ROLES.MOTOR];
-      const reproductiveExpression = this.roleExpression[expression + PARTICLE_ROLES.REPRODUCTIVE];
-      const membraneExpression = this.roleExpression[expression + PARTICLE_ROLES.MEMBRANE];
-      const uptake = resource * this.bank.traits[trait] * (0.045 + harvestExpression * 0.07);
-      const maintenance = this.bank.traits[trait + 2] * (0.55 + membraneExpression * 0.2 + motorExpression * 0.22 + reproductiveExpression * 1.1);
-      const speedCost = (Math.abs(this.vx[i]) + Math.abs(this.vy[i])) * 0.00028;
-      const energy = this.energy[i] + uptake - maintenance - speedCost;
+      this.bank.evaluate(genome, this.inputs, this.hidden, this.outputs);
+      // These heritable epigenetic marks integrate regulatory output over
+      // many ticks, so developmental history influences future expression.
+      const memoryA = clamp(this.memoryA[i] + this.outputs[10] * 0.0045
+        + (0.5 - this.memoryA[i]) * 0.0007, 0, 1);
+      const memoryB = clamp(this.memoryB[i] + this.outputs[11] * 0.0045
+        + (0.5 - this.memoryB[i]) * 0.0007, 0, 1);
+
+      // Five continuously expressed cell states. The winning state is a visual
+      // shorthand only; the full mixture controls physical interactions.
+      let maxLogit = -Infinity;
+      for (let k = 0; k < PHENOTYPE_COUNT; k += 1) maxLogit = Math.max(maxLogit, this.outputs[k]);
+      let expressionSum = 0;
+      const targetExpression = this.targetExpression;
+      for (let k = 0; k < PHENOTYPE_COUNT; k += 1) {
+        const value = Math.exp((this.outputs[k] - maxLogit) * 4.2);
+        targetExpression[k] = value;
+        expressionSum += value;
+      }
+      const expressionRate = 0.032 + Math.abs(this.outputs[8]) * 0.026;
+      let normalizedSum = 0;
+      let bestPhenotype = this.phenotype[i];
+      let bestExpression = -1;
+      for (let k = 0; k < PHENOTYPE_COUNT; k += 1) {
+        const target = targetExpression[k] / expressionSum;
+        const next = this.phenotypeExpression[expressionBase + k]
+          + (target - this.phenotypeExpression[expressionBase + k]) * expressionRate;
+        this.phenotypeExpression[expressionBase + k] = Math.max(0, next);
+        normalizedSum += this.phenotypeExpression[expressionBase + k];
+        if (this.phenotypeExpression[expressionBase + k] > bestExpression) {
+          bestExpression = this.phenotypeExpression[expressionBase + k];
+          bestPhenotype = k;
+        }
+      }
+      for (let k = 0; k < PHENOTYPE_COUNT; k += 1) this.phenotypeExpression[expressionBase + k] /= Math.max(0.0001, normalizedSum);
+      const previousPhenotype = this.phenotype[i];
+      const previousStrength = this.phenotypeExpression[expressionBase + previousPhenotype];
+      if (bestPhenotype !== previousPhenotype && this.phenotypeExpression[expressionBase + bestPhenotype] < previousStrength + 0.035) {
+        bestPhenotype = previousPhenotype;
+      }
+      this.phenotype[i] = bestPhenotype;
+      if (bestPhenotype !== previousPhenotype) phenotypeTransitions += 1;
+
+      const chemA = clamp(this.chemA[i] + (neighbourChemA - this.chemA[i]) * 0.028 + this.outputs[5] * this.worldGenome.reactionRate + (0.5 - this.chemA[i]) * 0.006, 0, 1);
+      const chemB = clamp(this.chemB[i] + (neighbourChemB - this.chemB[i]) * 0.028 + this.outputs[6] * this.worldGenome.reactionRate + (0.5 - this.chemB[i]) * 0.006, 0, 1);
+      const signalDrive = clamp(0.5 + this.outputs[SIGNAL_OUTPUT] * 0.5, 0, 1);
+      // Signal output 14 gates a dedicated inherited emission trait. A small
+      // basal release keeps the field alive; the regulatory circuit controls
+      // whether a lineage increases or suppresses secretion in response to cues.
+      const secretion = traits[trait + TRAIT.EMISSION] * (0.015 + signalDrive * 0.18);
+      const uptakeModulation = (0.62 + chemA * 0.74) / (0.78 + chemB * 0.48);
+      const crowdCompetition = 1 + this.neighborCount[i] * 0.25;
+      const respirationEfficiency = 0.72 + traits[trait + TRAIT.RESPIRATION] * 0.58;
+      const phototrophicGain = light * traits[trait + TRAIT.PHOTOPIGMENT] * 0.026;
+      const membraneStrength = traits[trait + TRAIT.MEMBRANE];
+      const thermalOptimum = traits[trait + TRAIT.THERMAL_OPTIMUM];
+      const thermalTolerance = 3.5 + traits[trait + TRAIT.THERMAL_TOLERANCE] * 13 + membraneStrength * 2.5;
+      let thermalStress = clamp((Math.abs(temperature - thermalOptimum) - thermalTolerance) / 17, 0, 1);
+      thermalStress *= 1 - Math.max(0, this.outputs[STRESS_OUTPUT]) * membraneStrength * 0.42;
+      const temperatureEfficiency = clamp(1 - thermalStress * 0.82, 0.12, 1);
+      const moistureEfficiency = 0.72 + moisture * 0.56;
+      const predatorInvestment = traits[trait + TRAIT.PREDATION];
+      const soilUptake = resource * traits[trait + TRAIT.UPTAKE] * 0.095 * uptakeModulation
+        * respirationEfficiency * moistureEfficiency * temperatureEfficiency
+        * (1 - predatorInvestment * 0.28) / crowdCompetition;
+      const uptake = soilUptake + phototrophicGain;
+      const storageCapacity = 0.2 + traits[trait + TRAIT.STORAGE] * 4.8;
+      let reserve = this.reserve[i];
+      let energy = this.energy[i] + uptake;
+      const activityCost = (Math.abs(this.outputs[5]) + Math.abs(this.outputs[6]))
+        * traits[trait + TRAIT.REACTION_COST];
+      const huntingCost = predatorInvestment * (0.00045 + this.enzymeActivity[i] * 0.0013);
+      const equipmentCost = traits[trait + TRAIT.RESPIRATION] * 0.00022
+        + traits[trait + TRAIT.PHOTOPIGMENT] * 0.00055;
+      const flagella = traits[trait + TRAIT.FLAGELLA];
+      const maintenance = traits[trait + TRAIT.MAINTENANCE]
+        * (0.72 + (chemA + chemB) * 0.11) * (1 + thermalStress * 1.65)
+        * (1 + flagella * 0.12) * (1 + membraneStrength * 0.22) * (1 + traits[trait + TRAIT.THERMAL_TOLERANCE] * 0.045);
+      const glowCost = traits[trait + TRAIT.LUMINESCENCE] * 0.0007;
+      const speedCost = Math.hypot(this.vx[i], this.vy[i]) * (0.00042 + flagella * 0.00065);
+      energy -= maintenance + activityCost + huntingCost + equipmentCost + secretion * 0.045 + speedCost + glowCost;
+      // Storage granules buffer starvation: surplus ATP is banked; stored
+      // carbon is mobilised when current uptake cannot cover maintenance.
+      if (energy < 6.4 && reserve > 0) {
+        const withdrawal = Math.min(6.4 - energy, reserve * 0.13);
+        energy += withdrawal;
+        reserve -= withdrawal;
+      } else if (energy > 8.4 && reserve < storageCapacity) {
+        const deposit = Math.min((energy - 8.4) * 0.26, storageCapacity - reserve);
+        energy -= deposit;
+        reserve += deposit;
+      }
+      reserve = clamp(reserve - storageCapacity * 0.000025, 0, storageCapacity);
+      const soilCol = Math.min(this.soilCols - 1, Math.floor(this.x[i] / this.soilCellWidth));
+      const soilRow = Math.min(this.soilRows - 1, Math.floor(this.y[i] / this.soilCellHeight));
+      this.soilDrain[soilRow * this.soilCols + soilCol] += soilUptake * 0.07;
       energyHarvested += uptake;
-      const signal = this.signal[i] * this.worldGenome.signalDecay
-        + this.bank.traits[trait + 4] * (harvestExpression * 0.035 + motorExpression * 0.045);
+      const signal = this.signal[i] * this.worldGenome.signalDecay + secretion;
+      const enzymeActivity = clamp(predatorInvestment * (0.42 + Math.max(0, this.outputs[HUNT_OUTPUT]) * 0.58), 0, 1);
+      this.nextEnzymeActivity[i] = enzymeActivity;
+      const attackDamage = clamp(this.damage[i] * 0.9995 + this.attackPressure[i] * 0.14 - 0.0007, 0, 1);
+      this.nextDamage[i] = attackDamage;
+      if (attackDamage >= 1 && this.attackSource[i] >= 0) {
+        const predator = this.attackSource[i];
+        const biomass = Math.max(0.35, this.energy[i] * 0.34 + this.reserve[i] * 0.26);
+        this.predationGain[predator] += Math.min(2.5, biomass);
+        this.totalPredationKills += 1;
+        this.totalPredationEnergy += Math.min(2.5, biomass);
+        this.alive[i] = 0;
+        this.genomeId[i] = -1;
+        if (this.freeCount < this.capacity) this.freeSlots[this.freeCount++] = i;
+        deaths += 1;
+        this.nextEnergy[i] = 0;
+        this.nextReserve[i] = 0;
+        continue;
+      }
+      this.nextReserve[i] = reserve;
 
-      const noise = hashCell(this.seed, this.tick, i, 0x5be0cd19) / 4294967296 * TAU;
-      const gradientDrive = (harvestExpression * 0.014 + motorExpression * motorBias * 0.19);
-      const activeMotility = 0.006 + motorExpression * motorBias * 0.11;
-      let vx = (this.vx[i] + this.fx[i] + gradientX * gradientDrive + Math.cos(noise) * activeMotility) * this.worldGenome.friction;
-      let vy = (this.vy[i] + this.fy[i] + gradientY * gradientDrive + Math.sin(noise) * activeMotility) * this.worldGenome.friction;
+      const motor = this.outputs[7];
+      const gradientX = this.gradientScratch[0];
+      const gradientY = this.gradientScratch[1];
+      const chemotaxis = traits[trait + 6] * 5.5;
+      const gradientMagnitude = Math.hypot(gradientX, gradientY);
+      let gradientTurn = 0;
+      if (gradientMagnitude > 1e-8) {
+        const cross = this.headingCos[i] * gradientY - this.headingSin[i] * gradientX;
+        const dot = this.headingCos[i] * gradientX + this.headingSin[i] * gradientY;
+        const turnSine = cross / gradientMagnitude;
+        const limitedTurn = dot < 0
+          ? Math.sign(turnSine || this.polarity[i] || 1) * MAX_HEADING_TURN_SINE
+          : clamp(turnSine, -MAX_HEADING_TURN_SINE, MAX_HEADING_TURN_SINE);
+        gradientTurn = limitedTurn * chemotaxis;
+      }
+      const signalMagnitude = Math.hypot(this.signalGradientX[i], this.signalGradientY[i]);
+      const signalResponseGene = traits[trait + TRAIT.SIGNAL_RESPONSE];
+      const signalStrength = clamp(signalMagnitude * 18, 0, 1) * Math.abs(signalResponseGene);
+      const signalSign = Math.sign(signalResponseGene);
+      const signalDirX = signalMagnitude > 1e-7 ? this.signalGradientX[i] / signalMagnitude * signalSign : 0;
+      const signalDirY = signalMagnitude > 1e-7 ? this.signalGradientY[i] / signalMagnitude * signalSign : 0;
+      let signalTurn = 0;
+      if (signalStrength > 1e-5) {
+        const signalCross = this.headingCos[i] * signalDirY - this.headingSin[i] * signalDirX;
+        signalTurn = clamp(signalCross, -0.5, 0.5) * signalStrength * 0.34;
+      }
+      const huntMagnitude = Math.hypot(this.huntX[i], this.huntY[i]);
+      let huntDirX = 0;
+      let huntDirY = 0;
+      let huntTurn = 0;
+      if (huntMagnitude > 1e-7) {
+        huntDirX = this.huntX[i] / huntMagnitude;
+        huntDirY = this.huntY[i] / huntMagnitude;
+        const huntCross = this.headingCos[i] * huntDirY - this.headingSin[i] * huntDirX;
+        huntTurn = clamp(huntCross, -0.5, 0.5) * predatorInvestment * (1.3 + flagella * 2.6);
+      }
+      let escapeDirX = 0;
+      let escapeDirY = 0;
+      let escapeTurn = 0;
+      let escapeImpulse = 0;
+      const attacker = this.attackSource[i];
+      if (attacker >= 0 && attacker < count && this.alive[attacker]) {
+        const awayX = deltaWrapped(this.x[i] - this.x[attacker], this.width);
+        const awayY = deltaWrapped(this.y[i] - this.y[attacker], this.height);
+        const awayLength = Math.hypot(awayX, awayY);
+        if (awayLength > 1e-7) {
+          escapeDirX = awayX / awayLength;
+          escapeDirY = awayY / awayLength;
+          const cross = this.headingCos[i] * escapeDirY - this.headingSin[i] * escapeDirX;
+          const response = membraneStrength * clamp(this.attackPressure[i] * 2.2, 0, 1);
+          escapeTurn = clamp(cross, -0.5, 0.5) * response * 1.35;
+          escapeImpulse = response * 0.20;
+        }
+      }
+      const nextHeading = wrapAngle(this.heading[i] + (chemA - chemB) * 0.014
+        + gradientTurn + huntTurn + escapeTurn + signalTurn);
+      const propulsion = motor * 0.034 * (0.18 + flagella * 1.35);
+      const headingCos = this.headingCos[i];
+      const headingSin = this.headingSin[i];
+      const chaseImpulse = predatorInvestment * flagella * 0.62;
+      let vx = (this.vx[i] + this.fx[i] + headingCos * propulsion + gradientX * chemotaxis * 1.1
+        + huntDirX * chaseImpulse + escapeDirX * escapeImpulse
+        + signalDirX * signalStrength * (0.025 + flagella * 0.065)) * this.worldGenome.friction;
+      let vy = (this.vy[i] + this.fy[i] + headingSin * propulsion + gradientY * chemotaxis * 1.1
+        + huntDirY * chaseImpulse + escapeDirY * escapeImpulse
+        + signalDirY * signalStrength * (0.025 + flagella * 0.065)) * this.worldGenome.friction;
       const speed = Math.hypot(vx, vy);
-      if (speed > 2.1) { vx *= 2.1 / speed; vy *= 2.1 / speed; }
+      if (speed > MAX_PARTICLE_SPEED) {
+        vx *= MAX_PARTICLE_SPEED / speed;
+        vy *= MAX_PARTICLE_SPEED / speed;
+      }
 
-      this.nextX[i] = wrap(this.x[i] + vx, this.width);
-      this.nextY[i] = wrap(this.y[i] + vy, this.height);
+      const movedX = this.x[i] + vx;
+      const movedY = this.y[i] + vy;
+      this.nextX[i] = movedX < 0 ? movedX + this.width : movedX >= this.width ? movedX - this.width : movedX;
+      this.nextY[i] = movedY < 0 ? movedY + this.height : movedY >= this.height ? movedY - this.height : movedY;
       this.nextVx[i] = vx; this.nextVy[i] = vy;
-      this.nextEnergy[i] = Math.min(10, energy);
+      this.nextHeading[i] = nextHeading;
+      this.nextHeadingCos[i] = Math.cos(nextHeading);
+      this.nextHeadingSin[i] = Math.sin(nextHeading);
+      this.nextEnergy[i] = Math.min(12, energy);
       this.nextSignal[i] = clamp(signal, 0, 1.5);
+      this.nextChemA[i] = chemA;
+      this.nextChemB[i] = chemB;
+      this.nextMemoryA[i] = memoryA;
+      this.nextMemoryB[i] = memoryB;
+      this.nextAdhesionState[i] = clamp(0.5 + this.outputs[8] * 0.5, 0, 1);
+      this.nextPolarity[i] = clamp(this.polarity[i] + (clamp(this.outputs[POLARITY_OUTPUT] * 1.6, -1, 1) - this.polarity[i]) * 0.06, -1, 1);
       this.age[i] += 1;
+
       if (energy <= 0.01) {
         this.alive[i] = 0;
         this.genomeId[i] = -1;
-        this.organismId[i] = -1;
+        if (this.freeCount < this.capacity) this.freeSlots[this.freeCount++] = i;
         deaths += 1;
         continue;
       }
       survivors += 1;
 
-      const threshold = this.bank.traits[trait + 1];
-      const reproductiveDrive = this.roleExpression[expression + PARTICLE_ROLES.REPRODUCTIVE];
-      const divisionChance = 0.001 + reproductiveDrive * 0.006 + Math.max(0, energyRatio - 1.12) * 0.004;
-      if (this.tick >= this.nextDivisionTick[i] && energy > threshold * 1.1 && divisionChance > 0.002 && this.divisionCount < this.capacity) {
+      const chance = 0.00018 + Math.max(0, energyRatio - 1.10) * 0.00042;
+      if (this.tick >= this.nextDivisionTick[i] && energy > divisionThreshold * 1.08
+        && chance > 0.00019 && this.divisionCount < this.capacity) {
         const roll = hashCell(this.seed, this.tick, i, 0x1f83d9ab) / 4294967296;
-        if (roll < divisionChance) this.divisionCandidates[this.divisionCount++] = i;
+        if (roll < Math.min(0.0015, chance)) this.divisionCandidates[this.divisionCount++] = i;
       }
     }
 
@@ -444,25 +1199,51 @@ export class ParticleWorld {
     tmp = this.y; this.y = this.nextY; this.nextY = tmp;
     tmp = this.vx; this.vx = this.nextVx; this.nextVx = tmp;
     tmp = this.vy; this.vy = this.nextVy; this.nextVy = tmp;
+    tmp = this.heading; this.heading = this.nextHeading; this.nextHeading = tmp;
+    tmp = this.headingCos; this.headingCos = this.nextHeadingCos; this.nextHeadingCos = tmp;
+    tmp = this.headingSin; this.headingSin = this.nextHeadingSin; this.nextHeadingSin = tmp;
     tmp = this.energy; this.energy = this.nextEnergy; this.nextEnergy = tmp;
+    tmp = this.reserve; this.reserve = this.nextReserve; this.nextReserve = tmp;
+    tmp = this.damage; this.damage = this.nextDamage; this.nextDamage = tmp;
+    tmp = this.enzymeActivity; this.enzymeActivity = this.nextEnzymeActivity; this.nextEnzymeActivity = tmp;
     tmp = this.signal; this.signal = this.nextSignal; this.nextSignal = tmp;
+    tmp = this.chemA; this.chemA = this.nextChemA; this.nextChemA = tmp;
+    tmp = this.chemB; this.chemB = this.nextChemB; this.nextChemB = tmp;
+    tmp = this.memoryA; this.memoryA = this.nextMemoryA; this.nextMemoryA = tmp;
+    tmp = this.memoryB; this.memoryB = this.nextMemoryB; this.nextMemoryB = tmp;
+    tmp = this.adhesionState; this.adhesionState = this.nextAdhesionState; this.nextAdhesionState = tmp;
+    tmp = this.polarity; this.polarity = this.nextPolarity; this.nextPolarity = tmp;
     this.tick += 1;
-    this._buildSpatialIndex();
 
+    // The pair force pass recorded a conservative contact candidate set. PBD
+    // resolves it, then rebuilds the spatial hash once for division queries.
+    this._resolveCellCollisions(12);
+    // Digested prey biomass becomes ATP for the strongest successful hunter.
+    for (let i = 0; i < count; i += 1) {
+      const gain = this.predationGain[i];
+      if (!gain || !this.alive[i]) continue;
+      const trait = this.genomeId[i] * TRAIT_COUNT;
+      const capacity = 0.2 + this.bank.traits[trait + TRAIT.STORAGE] * 4.8;
+      const energyRoom = 12 - this.energy[i];
+      const intoEnergy = Math.min(energyRoom, gain);
+      this.energy[i] += intoEnergy;
+      this.reserve[i] = Math.min(capacity, this.reserve[i] + gain - intoEnergy);
+    }
     let births = 0;
-    for (let c = 0; c < this.divisionCount && this.count < this.capacity; c += 1) {
+    for (let c = 0; c < this.divisionCount; c += 1) {
       const parent = this.divisionCandidates[c];
       if (!this.alive[parent]) continue;
-      const organism = this.organismId[parent];
-      const genome = this.genomeId[parent];
-      const base = parent * 5;
-      const reproductive = this.roleExpression[base + PARTICLE_ROLES.REPRODUCTIVE];
-      const angleHash = hashCell(this.seed, this.tick, parent, 0x428a2f98) / 4294967296 * TAU;
+      const parentGenome = this.genomeId[parent];
+      const threshold = this.bank.traits[parentGenome * TRAIT_COUNT + 1];
+      if (this.energy[parent] < threshold * 1.04) continue;
+
+      const angleJitter = (hashCell(this.seed, this.tick, parent, 0x428a2f98) / 4294967296 - 0.5) * 0.8;
+      const angleBase = this.heading[parent] + angleJitter;
       let found = false;
-      let childX = 0; let childY = 0;
-      for (let attempt = 0; attempt < 9; attempt += 1) {
-        const angle = angleHash + attempt * 2.399963229728653;
-        const distance = REST_DISTANCE * (1.08 + attempt * 0.055);
+      let childX = 0; let childY = 0; let childAngle = angleBase;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        const angle = angleBase + attempt * 2.399963229728653;
+        const distance = REPULSION_RADIUS * (1.12 + attempt * 0.055);
         const candidateX = wrap(this.x[parent] + Math.cos(angle) * distance, this.width);
         const candidateY = wrap(this.y[parent] + Math.sin(angle) * distance, this.height);
         let clear = true;
@@ -470,45 +1251,39 @@ export class ParticleWorld {
           if (!clear || !this.alive[j]) return;
           const dx = deltaWrapped(this.x[j] - candidateX, this.width);
           const dy = deltaWrapped(this.y[j] - candidateY, this.height);
-          if (dx * dx + dy * dy < (CELL_RADIUS * 1.95) ** 2) clear = false;
-        });
-        if (clear) { found = true; childX = candidateX; childY = candidateY; break; }
+          if (dx * dx + dy * dy < (CONTACT_DIAMETER * 1.04) ** 2) clear = false;
+        }, DIVISION_RANGE);
+        if (clear) { found = true; childX = candidateX; childY = candidateY; childAngle = angle; break; }
       }
       if (!found) continue;
+
       const mutationRoll = hashCell(this.seed, this.tick, parent, 0x71374491) / 4294967296;
-      const childGenome = mutationRoll < this.mutationRate ? this._mutateGenome(genome, parent) : genome;
-      let childOrganism = organism;
-      if (reproductive > 0.72 && (this.organismCounts[organism] || 0) > 18 && mutationRoll < this.mutationRate * 0.15) {
-        childOrganism = this._nextOrganismId(organism) || organism;
-      }
-      const childEnergy = Math.min(2.0, this.energy[parent] * 0.3);
-      this.energy[parent] = Math.max(0.12, this.energy[parent] - childEnergy - 0.35);
-      const child = this._addParticle(childX, childY, childGenome, childOrganism, childEnergy, angleHash, parent);
+      const childGenome = mutationRoll < this.mutationRate ? this._mutateGenome(parentGenome, parent) : parentGenome;
+      if (childGenome !== parentGenome) this.totalMutations += 1;
+      const childEnergy = Math.min(2.4, this.energy[parent] * 0.29);
+      const divisionCost = 0.36;
+      if (this.energy[parent] < childEnergy + divisionCost + 0.1) continue;
+      this.energy[parent] = Math.max(0.05, this.energy[parent] - childEnergy - divisionCost);
+      const parentReserve = this.reserve[parent];
+      const child = this._addParticle(childX, childY, childGenome, childEnergy, childAngle, parent);
       if (child >= 0) {
-        this.nextDivisionTick[parent] = this.tick + 180;
+        this.reserve[child] = parentReserve * 0.22;
+        this.reserve[parent] = parentReserve - this.reserve[child];
+        this.nextDivisionTick[parent] = this.tick + 160;
+        this._insertIntoSpatialIndex(child);
         births += 1;
-        this.organismCounts[childOrganism] += 1;
-        if (childOrganism !== organism) this.totalSporeBirths += 1;
-        const bucket = this._bucketIndex(childX, childY);
-        this.hashNext[child] = this.hashHeads[bucket];
-        this.hashHeads[bucket] = child;
       }
     }
 
     this.totalBirths += births;
     this.totalDeaths += deaths;
+    this.totalPhenotypeTransitions += phenotypeTransitions;
     this.totalEnergyHarvested += energyHarvested;
+    this._stepEnvironment();
     this.population = survivors + births;
     this.bank.beginTick(this.genomeId.subarray(0, this.count));
-    this._countOrganisms();
+    if (refreshClusters) this._rebuildClusters();
     return this.population;
-  }
-
-  _countOrganisms() {
-    this.organismCounts.fill(0);
-    for (let i = 0; i < this.count; i += 1) {
-      if (this.alive[i] && this.organismId[i] > 0) this.organismCounts[this.organismId[i]] += 1;
-    }
   }
 
   run(steps) {
@@ -518,40 +1293,76 @@ export class ParticleWorld {
   }
 
   getStats() {
-    this.bank.beginTick(this.genomeId.subarray(0, this.count));
-    this._countOrganisms();
-    let population = 0; let energySum = 0; let roleTotal = 0;
-    const roleCounts = [0, 0, 0, 0, 0];
+    // Genome live counts are maintained at construction and once at the end
+    // of every tick. Rebuilding them again for a presentation snapshot was a
+    // redundant O(N) pass. Accumulate all per-cell display metrics together.
+    let population = 0;
+    let energySum = 0;
+    let reserveSum = 0;
+    let resourceSum = 0;
+    let speedSum = 0;
+    let temperatureSum = 0;
+    let lightSum = 0;
+    let predatorCount = 0;
+    let woundedCount = 0;
+    let underAttackCount = 0;
+    let signalSum = 0;
+    let maxSignal = 0;
+    const phenotypeCounts = Array(PHENOTYPE_COUNT).fill(0);
     for (let i = 0; i < this.count; i += 1) {
       if (!this.alive[i]) continue;
       population += 1;
       energySum += this.energy[i];
-      roleCounts[this.role[i]] += 1;
-      roleTotal += 1;
+      reserveSum += this.reserve[i];
+      resourceSum += this.resourceAtCell[i];
+      speedSum += Math.hypot(this.vx[i], this.vy[i]);
+      temperatureSum += this.temperatureAtCell[i];
+      lightSum += this.lightAtCell[i];
+      const trait = this.genomeId[i] * TRAIT_COUNT;
+      if (this.bank.traits[trait + TRAIT.PREDATION] > HUNTER_DISPLAY_THRESHOLD) predatorCount += 1;
+      if (this.damage[i] > WOUND_DISPLAY_THRESHOLD) woundedCount += 1;
+      if (this.attackSource[i] >= 0) underAttackCount += 1;
+      signalSum += this.signal[i];
+      maxSignal = Math.max(maxSignal, this.signal[i]);
+      phenotypeCounts[this.phenotype[i]] += 1;
     }
-    let organisms = 0; let multicellular = 0; let largestOrganism = 0; let lineages = 0; let maxGeneration = 0;
-    for (let id = 1; id < this.organismCounts.length; id += 1) {
-      const size = this.organismCounts[id];
-      if (!size) continue;
-      organisms += 1;
-      if (size > 1) multicellular += 1;
-      if (size > largestOrganism) largestOrganism = size;
-    }
+    let lineages = 0;
+    let maxGeneration = 0;
     for (let id = 0; id < MAX_GENOMES; id += 1) {
       if (!this.bank.liveCounts[id]) continue;
       lineages += 1;
       maxGeneration = Math.max(maxGeneration, this.bank.generation[id]);
     }
     return {
-      tick: this.tick, population, organisms, multicellular, largestOrganism, lineages, maxGeneration,
+      tick: this.tick,
+      population,
+      organisms: this.multicellularCount,
+      multicellular: this.multicellularCount,
+      clusters: this.clusterCount,
+      largestOrganism: this.largestCluster,
+      lineages,
+      maxGeneration,
       averageEnergy: population ? energySum / population : 0,
-      births: this.totalBirths, deaths: this.totalDeaths, sporeBirths: this.totalSporeBirths,
+      births: this.totalBirths,
+      deaths: this.totalDeaths,
+      mutations: this.totalMutations,
+      phenotypeTransitions: this.totalPhenotypeTransitions,
+      phenotypeDiversity: phenotypeCounts.filter((value) => value > 0).length,
       density: population / (this.width * this.height),
-      roleCounts,
-      cellTypes: roleCounts,
-      resourceAverage: population ? this._meanResource() : 0,
+      phenotypeCounts,
+      resourceAverage: population ? resourceSum / population : 0,
+      averageReserve: population ? reserveSum / population : 0,
+      averageTemperature: population ? temperatureSum / population : 0,
+      averageLight: population ? lightSum / population : 0,
+      predatorCount,
+      predationKills: this.totalPredationKills,
+      predationEnergy: this.totalPredationEnergy,
+      woundedCount,
+      underAttackCount,
+      averageSignal: population ? signalSum / population : 0,
+      maxSignal,
       nearbyPairs: this.nearbyPairs,
-      movement: this._meanSpeed(),
+      movement: population ? speedSum / population : 0,
     };
   }
 
@@ -570,56 +1381,75 @@ export class ParticleWorld {
   getCellInfo(index) {
     if (!Number.isInteger(index) || index < 0 || index >= this.count || !this.alive[index]) return null;
     const genome = this.bank.getInfo(this.genomeId[index]);
-    const expression = index * 5;
+    const root = this.clusterId[index] - 1;
+    const base = phenotypeOffset(index);
     return {
       index,
       x: this.x[index], y: this.y[index],
       vx: this.vx[index], vy: this.vy[index],
       speed: Math.hypot(this.vx[index], this.vy[index]),
       energy: this.energy[index], signal: this.signal[index],
-      resource: this.resourceAtCell[index], age: this.age[index],
-      role: PARTICLE_ROLE_NAMES[this.role[index]],
-      roleExpression: Array.from(this.roleExpression.subarray(expression, expression + 5)),
-      organismId: this.organismId[index],
-      organismSize: this.organismCounts[this.organismId[index]],
-      organismParent: this.organismParent[this.organismId[index]] || null,
-      organismAge: this.tick - this.organismBornAt[this.organismId[index]],
+      chemA: this.chemA[index], chemB: this.chemB[index],
+      memoryA: this.memoryA[index], memoryB: this.memoryB[index],
+      resource: this.resourceAtCell[index], reserve: this.reserve[index],
+      damage: this.damage[index], underAttack: this.attackSource[index] >= 0,
+      enzymeActivity: this.enzymeActivity[index],
+      temperature: this.temperatureAtCell[index], light: this.lightAtCell[index],
+      moisture: this.moistureAtCell[index], age: this.age[index],
+      phenotype: this.phenotype[index],
+      phenotypeName: PHENOTYPE_NAMES[this.phenotype[index]],
+      phenotypeExpression: Array.from(this.phenotypeExpression.subarray(base, base + PHENOTYPE_COUNT)),
+      adhesionState: this.adhesionState[index], polarity: this.polarity[index],
+      clusterId: this.clusterId[index],
+      clusterSize: root >= 0 ? this.clusterSizes[root] : 1,
       genome,
     };
   }
 
-  getNearestCell(x, y, maxDistance = 22) {
-    let best = -1; let bestDistanceSq = maxDistance * maxDistance;
+  getNearestCell(x, y, maxDistance = 24) {
+    let best = -1;
+    let bestDistanceSq = maxDistance * maxDistance;
     this._forNearby(x, y, (i) => {
       if (!this.alive[i]) return;
       const dx = deltaWrapped(this.x[i] - x, this.width);
       const dy = deltaWrapped(this.y[i] - y, this.height);
       const distanceSq = dx * dx + dy * dy;
       if (distanceSq < bestDistanceSq) { bestDistanceSq = distanceSq; best = i; }
-    });
+    }, Math.ceil(maxDistance / HASH_CELL_SIZE));
     return best;
   }
 
   getExperimentRecipe() {
     return {
       format: 'xenos-particle-experiment',
-      formatVersion: 3,
-      simulationVersion: '0.3.0',
-      config: { seed: this.seed, profile: this.profileKey, width: this.width, height: this.height, mutationRate: this.mutationRate, initialMode: this.modeHistory[0].mode },
+      formatVersion: 13,
+      simulationVersion: '0.13.0',
+      config: { seed: this.seed, profile: this.profileKey, width: this.width, height: this.height, initialPopulation: this.initialPopulation, mutationRate: this.mutationRate, initialMode: this.modeHistory[0].mode },
       modeHistory: this.modeHistory.map((entry) => ({ tick: entry.tick, mode: entry.mode })),
       steps: this.tick,
       expectedStateHash: this.stateHash(),
-      note: 'Deterministic continuous-space particle replay. Spatial hashing is broad-phase neighbor lookup only; positions remain floating-point.',
+      note: 'Deterministic ecological particle world. Finite periodic soil resources diffuse and regenerate; temperature and light form spatial niches. Cells carry continuous respiration, storage, photopigment, flagella, membrane, predation and thermal-adaptation traits; selection acts through energy balance, predation, survival and division. Phenotypes are regulatory states, not fixed roles.',
     };
   }
 
   getWorldInfo() {
     return {
-      seed: this.seed, profile: this.profile.label, subtitle: this.profile.subtitle,
-      topology: 'continuous torus', neighborhood: 'radius-based particle interactions',
-      regeneration: this.worldGenome.regeneration, mutationRate: this.mutationRate,
-      cohesion: this.worldGenome.cohesion, friction: this.worldGenome.friction,
-      target: this.target, mode: this.mode, oases: this.oases,
+      seed: this.seed,
+      profile: this.profile.label,
+      subtitle: this.profile.subtitle,
+      topology: 'continuous torus',
+      neighborhood: 'genome-coded particle forces and local gene regulation',
+      regeneration: this.worldGenome.regeneration,
+      mutationRate: this.mutationRate,
+      interactionStrength: this.worldGenome.interactionStrength,
+      friction: this.worldGenome.friction,
+      target: this.target,
+      mode: this.mode,
+      oases: this.oases,
+      soilGrid: { columns: this.soilCols, rows: this.soilRows },
+      meanSoilResource: this.soilResource.reduce((sum, value) => sum + value, 0) / this.soilResource.length,
+      meanTemperature: this.temperatureField.reduce((sum, value) => sum + value, 0) / this.temperatureField.length,
+      meanLight: this.lightField.reduce((sum, value) => sum + value, 0) / this.lightField.length,
     };
   }
 
@@ -628,21 +1458,44 @@ export class ParticleWorld {
   }
 
   stateHash() {
+    // Cluster IDs/sizes are derived presentation state and the live worker
+    // refreshes them less often than physics. Canonicalize them here so a
+    // replay hash is independent of snapshot cadence or deferred analysis.
+    this._rebuildClusters();
     let hash = 2166136261;
     const mix = (value) => { hash ^= value >>> 0; hash = Math.imul(hash, 16777619) >>> 0; };
-    mix(this.seed); mix(this.tick); mix(this.width); mix(this.height);
-    mix(this.mode === 'directed' ? 1 : 0); mix(this.totalBirths); mix(this.totalDeaths); mix(this.totalSporeBirths);
+    mix(this.seed); mix(this.tick); mix(this.width); mix(this.height); mix(this.initialPopulation);
+    mix(Math.round(this.mutationRate * 1_000_000));
+    mix(this.mode === 'directed' ? 1 : 0);
+    for (const key of ['regeneration', 'friction', 'signalDecay', 'interactionStrength', 'reactionRate']) {
+      mix(Math.round(this.worldGenome[key] * 1_000_000));
+    }
+    mix(Math.round(this.target.x * 100)); mix(Math.round(this.target.y * 100));
+    mix(Math.round(this.target.radius * 100));
+    for (const oasis of this.oases) {
+      mix(Math.round(oasis.x * 100)); mix(Math.round(oasis.y * 100));
+      mix(Math.round(oasis.radius * 100)); mix(Math.round(oasis.strength * 100_000));
+    }
+    mix(this.totalBirths); mix(this.totalDeaths); mix(this.totalMutations);
+    mix(this.totalPredationKills); mix(Math.round(this.totalPredationEnergy * 100000));
+    mix(this.totalPhenotypeTransitions); mix(this.count); mix(this.freeCount);
     for (let i = 0; i < this.profileKey.length; i += 1) mix(this.profileKey.charCodeAt(i));
+    for (let i = 0; i < this.freeCount; i += 1) mix(this.freeSlots[i]);
     for (let i = 0; i < this.count; i += 1) {
       mix(this.alive[i]);
       if (!this.alive[i]) continue;
-      mix(this.organismId[i]); mix(this.genomeId[i]); mix(this.role[i]);
-      mix(this.nextDivisionTick[i]);
+      mix(this.genomeId[i]); mix(this.phenotype[i]); mix(this.nextDivisionTick[i]);
       mix(Math.round(this.x[i] * 100)); mix(Math.round(this.y[i] * 100));
       mix(Math.round(this.vx[i] * 10000)); mix(Math.round(this.vy[i] * 10000));
-      mix(Math.round(this.energy[i] * 10000)); mix(Math.round(this.signal[i] * 10000));
-      const base = i * 5;
-      for (let role = 0; role < 5; role += 1) mix(Math.round(this.roleExpression[base + role] * 10000));
+      mix(Math.round(this.heading[i] * 10000)); mix(Math.round(this.energy[i] * 10000));
+      mix(Math.round(this.signal[i] * 10000)); mix(Math.round(this.chemA[i] * 10000));
+      mix(Math.round(this.chemB[i] * 10000)); mix(Math.round(this.adhesionState[i] * 10000));
+      mix(Math.round(this.polarity[i] * 10000));
+      mix(Math.round(this.reserve[i] * 10000)); mix(Math.round(this.damage[i] * 10000));
+      mix(Math.round(this.enzymeActivity[i] * 10000));
+      mix(Math.round(this.memoryA[i] * 10000)); mix(Math.round(this.memoryB[i] * 10000));
+      const base = phenotypeOffset(i);
+      for (let k = 0; k < PHENOTYPE_COUNT; k += 1) mix(Math.round(this.phenotypeExpression[base + k] * 100000));
     }
     this.bank.beginTick(this.genomeId.subarray(0, this.count));
     for (let id = 0; id < MAX_GENOMES; id += 1) {
@@ -650,15 +1503,19 @@ export class ParticleWorld {
       mix(this.bank.uid[id]); mix(this.bank.generation[id]);
       const trait = id * TRAIT_COUNT;
       for (let k = 0; k < TRAIT_COUNT; k += 1) mix(Math.round(this.bank.traits[trait + k] * 100000));
-      const bias = id * 4;
-      for (let k = 0; k < 4; k += 1) mix(Math.round(this.organismRoleBias[bias + k] * 100000));
-      const weight = id * 43;
-      for (let k = 0; k < 43; k += 1) mix(Math.round(this.bank.weights[weight + k] * 100000));
+      const affinity = id * INTERACTION_COUNT;
+      for (let k = 0; k < INTERACTION_COUNT; k += 1) mix(Math.round(this.bank.interactions[affinity + k] * 100000));
+      const weight = id * WEIGHT_COUNT;
+      for (let k = 0; k < WEIGHT_COUNT; k += 1) mix(Math.round(this.bank.weights[weight + k] * 100000));
     }
-    for (let id = 1; id < this.nextOrganismId && id < this.organismParent.length; id += 1) {
-      if (!this.organismCounts[id]) continue;
-      mix(id); mix(this.organismParent[id]); mix(this.organismBornAt[id]); mix(this.organismCounts[id]);
+    for (let i = 0; i < SOIL_COUNT; i += 1) {
+      mix(Math.round(this.soilResource[i] * 100000));
+      mix(Math.round(this.soilCapacity[i] * 100000));
+      mix(Math.round(this.soilMoisture[i] * 100000));
+      mix(Math.round(this.temperatureField[i] * 1000));
+      mix(Math.round(this.lightField[i] * 100000));
     }
+    for (let root = 0; root < this.count; root += 1) if (this.clusterSizes[root]) { mix(root); mix(this.clusterSizes[root]); }
     return hash.toString(16).padStart(8, '0');
   }
 }
